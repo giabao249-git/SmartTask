@@ -26,6 +26,8 @@ export const QUERY_INTENTS = [
   'ACTIVITY_FEED',
   'NOTIFICATION_LIST',
   'AI_USAGE',
+  'ESTIMATION_ACCURACY',
+  'DRAFT_SUMMARY',
 ] as const;
 export const queryIntentSchema = z.enum(QUERY_INTENTS);
 export type QueryIntent = z.infer<typeof queryIntentSchema>;
@@ -111,6 +113,8 @@ export const FILTERS_BY_INTENT: Record<QueryIntent, (keyof QueryFilters)[]> = {
   ACTIVITY_FEED: ['user', 'range'],
   NOTIFICATION_LIST: [],
   AI_USAGE: ['groupUsageBy'],
+  ESTIMATION_ACCURACY: ['user'],
+  DRAFT_SUMMARY: [],
 };
 
 /**
@@ -138,6 +142,8 @@ export const QUERY_INTENT_HINT: Record<QueryIntent, string> = {
   ACTIVITY_FEED: 'hôm qua ai sửa gì, hôm nay Huy ĐÃ làm gì — việc ĐÃ XẢY RA (có chữ "đã")',
   NOTIFICATION_LIST: 'tôi có thông báo gì',
   AI_USAGE: 'tháng này tốn bao nhiêu tiền AI',
+  ESTIMATION_ACCURACY: 'chỉ số lệch giờ MAPE của nhóm hoặc từng người, độ chính xác ước lượng',
+  DRAFT_SUMMARY: 'tóm tắt bản nháp đang mở trong phiên, tổng giờ và phân bổ theo người',
 };
 
 /** Đoạn liệt kê ý định cho master prompt: "- INTENT: câu mẫu [filter: a, b]" — sinh từ QUERY_INTENTS. */

@@ -56,6 +56,19 @@ export interface BuiltContext {
     masterVersion: number;
     workspacePromptVersion: number;
     requesterCode: string;
+    members: Array<{
+      id: string;
+      code: string;
+      fullName: string;
+      shortName: string | null;
+      aliases: string[];
+    }>;
+    tasks: Array<{
+      id: string;
+      code: string;
+      key: string;
+      title: string;
+    }>;
   };
   /** Số backend đã tính, để Validator/UI đối chiếu mà không tính lại */
   facts: {
@@ -193,45 +206,100 @@ export class ContextBuilderService {
     ];
 
     const skillName = new Map(skills.map((s) => [s.id, s.name]));
-    // Kỹ năng gửi LLM = hồ sơ TỪ BẰNG CHỨNG; mức tự khai không vào ngữ cảnh (docs 02/08)
-    const evidenceOf = await this.evidence.evidence(
-      project.workspaceId,
-      project.members.map((m) => m.user.id),
-      today,
+    const memberUserIds = project.members.map((m) => m.user.id);
+    const [evidenceOf, declaredSkills, wsMembers, memberAliases] =
+      await Promise.all([
+        this.evidence.evidence(project.workspaceId, memberUserIds, today),
+        this.prisma.userSkill.findMany({
+          where: {
+            userId: { in: memberUserIds },
+            skill: { workspaceId: project.workspaceId },
+          },
+          select: { userId: true, skillId: true, level: true },
+        }),
+        this.prisma.workspaceMember.findMany({
+          where: {
+            workspaceId: project.workspaceId,
+            userId: { in: memberUserIds },
+          },
+          select: { userId: true, role: true },
+        }),
+        this.prisma.memberAlias.findMany({
+          where: {
+            workspaceId: project.workspaceId,
+            userId: { in: memberUserIds },
+          },
+          select: { userId: true, alias: true },
+        }),
+      ]);
+    const wsRoleByUser = new Map(wsMembers.map((w) => [w.userId, w.role]));
+    const declaredByUser = new Map<string, Map<string, number>>();
+    for (const ds of declaredSkills) {
+      const m = declaredByUser.get(ds.userId) ?? new Map<string, number>();
+      m.set(ds.skillId, ds.level);
+      declaredByUser.set(ds.userId, m);
+    }
+    const aliasesByUser = new Map<string, string[]>();
+    for (const a of memberAliases) {
+      aliasesByUser.set(a.userId, [...(aliasesByUser.get(a.userId) ?? []), a.alias]);
+    }
+    const assignableMembers = project.members.filter(
+      (m) => wsRoleByUser.get(m.user.id) !== 'VIEWER',
     );
     const identity = await this.identityBlock(
       project.workspaceId,
-      project.members.map((m) => m.user.id),
+      memberUserIds,
       codes,
     );
     const staticBlocks: PromptBlock[] = [
       {
-        title: 'DANH BẠ THÀNH VIÊN',
+        title: 'DANH BẠ THÀNH VIÊN (chỉ những người được phép giao việc — đã loại VIEWER)',
         body: bang(
           [
             'mã',
             'tên',
             'tên gọi',
             'vai',
-            'kỹ năng theo bằng chứng (mức · việc đã xong · làm lại)',
+            'kỹ năng (Skill Matrix & bằng chứng)',
             'giờ/tuần',
           ],
-          project.members.map((m) => [
-            codes.codeOf('u', m.user.id),
-            m.user.fullName,
-            m.user.shortName,
-            m.role,
-            [...(evidenceOf.get(m.user.id)?.values() ?? [])]
-              // Nửa ghi nhận chưa đủ một mức = chưa biết → không đưa "mức 0" cho LLM hiểu nhầm là không biết
-              .filter((e) => isConclusive(e))
-              .sort((a, b) => b.level - a.level || b.tasks - a.tasks)
-              .map(
-                (e) =>
-                  `${codes.codeOf('k', e.skillId) ?? '?'} ${skillName.get(e.skillId) ?? ''} ${e.level} (${e.tasks} việc${e.failed ? `, ${e.failed} làm lại` : ''}${e.verified ? ', PM xác nhận' : ''})`,
+          assignableMembers.map((m) => {
+            const evMap = evidenceOf.get(m.user.id);
+            const decMap = declaredByUser.get(m.user.id);
+            const mergedIds = new Set<string>([
+              ...(decMap?.keys() ?? []),
+              ...(evMap?.keys() ?? []),
+            ]);
+            const skillLabels = [...mergedIds]
+              .map((skillId) => {
+                const ev = evMap?.get(skillId);
+                const conclusive = ev && isConclusive(ev) ? ev : undefined;
+                const declared = decMap?.get(skillId);
+                const level = conclusive?.level ?? declared ?? 0;
+                if (level <= 0) return null;
+                const note = conclusive
+                  ? `${conclusive.tasks} việc${conclusive.failed ? `, ${conclusive.failed} làm lại` : ''}${conclusive.verified ? ', PM xác nhận' : ''}`
+                  : 'Skill Matrix';
+                return {
+                  level,
+                  tasks: conclusive?.tasks ?? 0,
+                  text: `${codes.codeOf('k', skillId) ?? '?'} ${skillName.get(skillId) ?? ''} L${level} (${note})`,
+                };
+              })
+              .filter(
+                (x): x is { level: number; tasks: number; text: string } => !!x,
               )
-              .join(', ') || 'chưa có bằng chứng',
-            m.user.weeklyCapacityHours ?? defaultCap,
-          ]),
+              .sort((a, b) => b.level - a.level || b.tasks - a.tasks)
+              .map((x) => x.text);
+            return [
+              codes.codeOf('u', m.user.id),
+              m.user.fullName,
+              m.user.shortName,
+              m.role,
+              skillLabels.join(', ') || 'chưa khai báo kỹ năng',
+              m.user.weeklyCapacityHours ?? defaultCap,
+            ];
+          }),
         ),
       },
       {
@@ -280,7 +348,11 @@ export class ContextBuilderService {
       sprintPlannedHours: null,
     };
 
+    const metaTasks: BuiltContext['meta']['tasks'] = [];
     if (input.purpose === 'DECOMPOSE' || input.purpose === 'CHAT') {
+      const viewerIds = new Set(
+        wsMembers.filter((w) => w.role === 'VIEWER').map((w) => w.userId),
+      );
       await this.decomposeBlocks(
         input,
         project,
@@ -290,6 +362,8 @@ export class ContextBuilderService {
         dynamicBlocks,
         facts,
         today,
+        viewerIds,
+        metaTasks,
       );
       if (input.purpose === 'CHAT')
         await this.chatRiskBlock(
@@ -382,6 +456,14 @@ export class ContextBuilderService {
         masterVersion: prompts.master.version,
         workspacePromptVersion: prompts.workspace.version,
         requesterCode,
+        members: project.members.map((m) => ({
+          id: m.user.id,
+          code: codes.codeOf('u', m.user.id)!,
+          fullName: m.user.fullName,
+          shortName: m.user.shortName,
+          aliases: aliasesByUser.get(m.user.id) ?? [],
+        })),
+        tasks: metaTasks,
       },
       facts,
     };
@@ -396,6 +478,8 @@ export class ContextBuilderService {
     out: PromptBlock[],
     facts: BuiltContext['facts'],
     today: Date,
+    viewerIds: Set<string>,
+    metaTasks: BuiltContext['meta']['tasks'] = [],
   ) {
     const openTasks = await this.prisma.task.findMany({
       where: {
@@ -416,16 +500,28 @@ export class ContextBuilderService {
         id: true,
         number: true,
         title: true,
+        type: true,
+        priority: true,
         sprintId: true,
         estimateHours: true,
         remainingHours: true,
         difficulty: true,
         dueDate: true,
+        startedAt: true,
+        column: { select: { name: true, statusKey: true } },
         skills: { select: { skillId: true, minLevel: true } },
         assignees: { select: { userId: true } },
       },
     });
-    for (const t of openTasks) codes.assign('t', t.id);
+    for (const t of openTasks) {
+      const code = codes.assign('t', t.id);
+      metaTasks.push({
+        id: t.id,
+        code,
+        key: `${project.key}-${t.number}`,
+        title: t.title,
+      });
+    }
     let planned = 0;
     for (const t of openTasks)
       planned += num(t.remainingHours ?? t.estimateHours) ?? 0;
@@ -443,6 +539,9 @@ export class ContextBuilderService {
               'mã',
               'khoá',
               'tiêu đề',
+              'loại',
+              'ưu tiên',
+              'cột',
               'sprint',
               'giờ còn',
               'độ khó',
@@ -454,6 +553,9 @@ export class ContextBuilderService {
               codes.codeOf('t', t.id),
               `${project.key}-${t.number}`,
               t.title,
+              t.type,
+              t.priority,
+              t.column ? `${t.column.name}(${t.column.statusKey})` : '—',
               t.sprintId ? (codes.codeOf('s', t.sprintId) ?? '?') : 'backlog',
               num(t.remainingHours ?? t.estimateHours),
               t.difficulty,
@@ -479,6 +581,7 @@ export class ContextBuilderService {
     });
     let sprintFree = 0;
     const rows = [...cap.members]
+      .filter((m) => !viewerIds.has(m.userId))
       .sort(
         (a, b) =>
           codeNum(codes.codeOf('u', a.userId)) -
@@ -511,7 +614,7 @@ export class ContextBuilderService {
     out.push({
       title: 'BẢNG NĂNG LỰC (backend tính — sự thật)',
       body: [
-        `Cửa sổ ${cap.window.from} + ${cap.window.days} ngày; * = ngày có khối tập trung ≥ 2 h; U = mức sử dụng tuần này`,
+        `Cửa sổ ${cap.window.from} + ${cap.window.days} ngày; * = ngày có khối tập trung ≥ 2 h; U = mức sử dụng tuần này (ngưỡng đầy 1.00, quá tải > 1.10 — KHÔNG gán thêm việc cho người đã OVERLOADED hoặc U sau khi nhận > 1.10)`,
         bang(
           [
             'mã',
@@ -723,10 +826,15 @@ export class ContextBuilderService {
               ? ' ✗ đã bỏ'
               : '';
         const parts = [
+          i.taskType ?? null,
+          i.priority ?? null,
           i.estimateHours != null ? `${i.estimateHours}h` : null,
+          i.difficulty != null ? `khó ${i.difficulty}` : null,
           i.skills?.length ? i.skills.join(' ') : null,
           i.assignee ? `→ ${i.assignee}` : null,
           i.task ? `task ${i.task}` : null,
+          i.sprint ? `sprint ${i.sprint}` : null,
+          i.start ? `bắt đầu ${i.start}` : null,
           i.due ? `hạn ${i.due}` : null,
           i.dependsOn?.length ? `sau ${i.dependsOn.join(',')}` : null,
           i.extra ?? null,

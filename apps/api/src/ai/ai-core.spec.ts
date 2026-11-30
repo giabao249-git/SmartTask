@@ -175,6 +175,35 @@ describe('ResponseParser (thuần, không ném lỗi)', () => {
       reply: 'Lan phù hợp nhất',
     });
   });
+
+  it('DECOMPOSE_PROPOSAL: nắn assignee/assigneeId/tên tiếng Việt/UUID sang suggestedAssignee dạng uN (Lỗi A)', () => {
+    const codes = new CodeBook();
+    codes.assign('u', 'uuid-lan');
+    codes.assign('u', 'uuid-minh');
+    codes.assign('u', 'uuid-huy');
+    const members = [
+      { id: 'uuid-lan', code: 'u1', fullName: 'Nguyễn Thị Lan', shortName: 'Lan', aliases: [] },
+      { id: 'uuid-minh', code: 'u2', fullName: 'Trần Bình Minh', shortName: 'Minh', aliases: ['BE lead'] },
+      { id: 'uuid-huy', code: 'u3', fullName: 'Lê Quốc Huy', shortName: 'Huy', aliases: [] },
+    ];
+    const r = parseStructuredAction(
+      JSON.stringify({
+        type: 'DECOMPOSE_PROPOSAL',
+        reply: 'Đã phân rã và giao Minh, Huy, Lan',
+        tasks: [
+          { draftKey: 'd1', title: 'API đăng nhập', estimateHours: 6, assignee: 'Minh' },
+          { draftKey: 'd2', title: 'UI đăng nhập', estimateHours: 4, assigneeId: 'uuid-huy' },
+          { draftKey: 'd3', title: 'Review', estimateHours: 2, assignee_name: 'u1 (Lan)' },
+        ],
+      }),
+      { codes, members },
+    );
+    expect(r.parseFailed).toBe(false);
+    expect(r.action.type).toBe('DECOMPOSE_PROPOSAL');
+    if (r.action.type === 'DECOMPOSE_PROPOSAL') {
+      expect(r.action.tasks.map((t) => t.suggestedAssignee)).toEqual(['u2', 'u3', 'u1']);
+    }
+  });
 });
 
 describe('claimsChange — CHAT_RESPONSE không được nói đã làm', () => {

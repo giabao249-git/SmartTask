@@ -303,14 +303,16 @@ describe('burnout, khớp kỹ năng, công bằng', () => {
     );
     expect(hot.breakdown).toEqual({
       utilization: 35,
+      acuteOverload: 40,
       consecutiveWeeks: 20,
       overdue: 7.5,
       slowingDown: 10,
       onTime: 5,
       checkin: 0,
     });
-    expect(hot.score).toBe(78);
+    expect(hot.score).toBe(100);
     expect(hot.label).toBe('BURNOUT_RISK');
+    // u = 1.2 → vượt ngưỡng quá tải cấp tính (acuteOverload = 35, tổng 77 ≥ 70 → BURNOUT_RISK ngay tuần 1)
     const mid = burnoutScore(
       {
         utilization: 1.2,
@@ -324,8 +326,8 @@ describe('burnout, khớp kỹ năng, công bằng', () => {
       },
       w,
     );
-    expect(mid.score).toBe(42);
-    expect(mid.label).toBe('NORMAL');
+    expect(mid.score).toBe(77);
+    expect(mid.label).toBe('BURNOUT_RISK');
     // 29.2 + 0 + 15 + 0 + 5 = 49 → NORMAL (biên dưới 50); thêm một tuần cao → 55.8 → WATCH
     expect(
       burnoutScore(

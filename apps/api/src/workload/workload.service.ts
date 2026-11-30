@@ -51,7 +51,10 @@ import {
 import { skillMatch } from './domain/skill-match';
 import { levelOf, spreadOf, utilizationOf } from './domain/utilization';
 import type {
+  AssignmentImpactResult,
+  AssignmentTargetImpact,
   DayFree,
+  ReallocationCandidate,
   TaskContribution,
   UserWorkload,
   WeekLoad,
@@ -297,9 +300,9 @@ export class WorkloadService {
           timeOffHours: cap.timeOffHours,
           utilization: Number.isFinite(util) ? round2(util) : 9.99,
           level: levelOf(util, settings.workload.thresholds),
-          riskScore: isCurrent ? burn.score : 0,
-          riskLabel: isCurrent ? burn.label : 'NORMAL',
-          riskBreakdown: isCurrent ? burn.breakdown : {},
+          riskScore: burn.score,
+          riskLabel: burn.label,
+          riskBreakdown: burn.breakdown,
           switchPenalty: sp,
           projectsOpen,
           tasks: contributions.sort((a, b) => b.hoursEff - a.hoursEff),
@@ -310,6 +313,8 @@ export class WorkloadService {
         fullName: u.fullName,
         shortName: u.shortName,
         avatarUrl: u.avatarUrl,
+        mape: metrics.mape,
+        mapeSampleSize: metrics.mapeSampleSize,
         weeks: weeksOut,
       });
     }
@@ -1048,6 +1053,8 @@ export class WorkloadService {
             onTimeRate: perf.onTimeRate,
             avgRating: perf.avgRating,
             ear: perf.ear,
+            mape: perf.mape,
+            mapeSampleSize: perf.mapeSampleSize,
             reopenCount: perf.reopenCount,
             overdueOpen: perf.overdueOpen,
             openTasks: perf.openTasks,
@@ -1055,6 +1062,400 @@ export class WorkloadService {
         };
       }),
     );
+  }
+
+  /** Chỉ số lệch giờ MAPE cấp dự án và từng nhân sự (dùng cho Dashboard & Workload). */
+  async projectMape(projectId: string) {
+    const project = await this.prisma.project.findUniqueOrThrow({
+      where: { id: projectId },
+      select: { workspace: { select: { settings: true } } },
+    });
+    const settings = mergeSettings(project.workspace.settings, {});
+    const cal = { workdays: settings.workdays, holidays: settings.holidays };
+    return this.metrics.computeProjectMape(
+      projectId,
+      cal,
+      hoursPerDay(settings.defaultCapacityHours, cal),
+    );
+  }
+
+  /**
+   * Kiểm tra tác động tải & cảnh báo Burnout TRƯỚC/KHI giao việc thủ công (Bước 3).
+   * Trả về tải trước → sau, điểm Burnout dự kiến và top nhân sự thay thế dựa trên Skill Matrix + bằng chứng + tải còn trống.
+   */
+  async checkAssignmentImpact(
+    projectId: string,
+    input: {
+      taskId?: string;
+      assigneeIds: string[];
+      estimateHours?: number;
+      difficulty?: number;
+      startDate?: string;
+      dueDate?: string;
+      sprintId?: string;
+      requiredSkills?: Array<{ skillId: string; minLevel?: number }>;
+    },
+    today = new Date(),
+  ): Promise<AssignmentImpactResult> {
+    const td = toDate(today);
+    const project = await this.prisma.project.findUniqueOrThrow({
+      where: { id: projectId },
+      select: {
+        workspaceId: true,
+        workspace: { select: { settings: true } },
+        members: {
+          select: {
+            userId: true,
+            role: true,
+            user: {
+              select: {
+                id: true,
+                fullName: true,
+                shortName: true,
+                avatarUrl: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    const settings = mergeSettings(project.workspace.settings, {});
+    const cal = { workdays: settings.workdays, holidays: settings.holidays };
+    const thresholds = settings.workload.thresholds;
+
+    // Lọc bỏ VIEWER khỏi danh sách ứng viên
+    const viewers = new Set(
+      (
+        await this.prisma.workspaceMember.findMany({
+          where: {
+            workspaceId: project.workspaceId,
+            role: 'VIEWER',
+            userId: { in: project.members.map((m) => m.userId) },
+          },
+          select: { userId: true },
+        })
+      ).map((v) => v.userId),
+    );
+    const assignableMembers = project.members.filter(
+      (m) => !viewers.has(m.userId),
+    );
+    const allMemberIds = assignableMembers.map((m) => m.userId);
+
+    // Đọc thông tin task hiện có nếu có taskId
+    let existingTask: {
+      id: string;
+      estimateHours: number | null;
+      remainingHours: number | null;
+      progress: number;
+      difficulty: number;
+      startDate: Date | null;
+      dueDate: Date | null;
+      createdAt: Date;
+      completedAt: Date | null;
+      sprintEndDate: Date | null;
+      currentAssigneeIds: string[];
+      skills: Array<{ skillId: string; name: string; minLevel: number }>;
+    } | null = null;
+    if (input.taskId) {
+      const t = await this.prisma.task.findFirst({
+        where: { id: input.taskId, projectId, deletedAt: null },
+        select: {
+          id: true,
+          estimateHours: true,
+          remainingHours: true,
+          progress: true,
+          difficulty: true,
+          startDate: true,
+          dueDate: true,
+          createdAt: true,
+          completedAt: true,
+          sprint: { select: { endDate: true } },
+          assignees: { select: { userId: true } },
+          skills: {
+            select: {
+              skillId: true,
+              minLevel: true,
+              skill: { select: { name: true } },
+            },
+          },
+        },
+      });
+      if (t) {
+        existingTask = {
+          id: t.id,
+          estimateHours: t.estimateHours !== null ? Number(t.estimateHours) : null,
+          remainingHours:
+            t.remainingHours !== null ? Number(t.remainingHours) : null,
+          progress: t.progress,
+          difficulty: t.difficulty,
+          startDate: t.startDate,
+          dueDate: t.dueDate,
+          createdAt: t.createdAt,
+          completedAt: t.completedAt,
+          sprintEndDate: t.sprint?.endDate ?? null,
+          currentAssigneeIds: t.assignees.map((a) => a.userId),
+          skills: t.skills.map((s) => ({
+            skillId: s.skillId,
+            name: s.skill.name,
+            minLevel: s.minLevel,
+          })),
+        };
+      }
+    }
+
+    const sprintEnd = input.sprintId
+      ? ((
+          await this.prisma.sprint.findUnique({
+            where: { id: input.sprintId },
+            select: { endDate: true },
+          })
+        )?.endDate ?? null)
+      : (existingTask?.sprintEndDate ?? null);
+
+    let reqSkills: Array<{ skillId: string; name: string; minLevel: number }> =
+      existingTask?.skills ?? [];
+    if (input.requiredSkills?.length) {
+      const skillRows = await this.prisma.skill.findMany({
+        where: { id: { in: input.requiredSkills.map((s) => s.skillId) } },
+        select: { id: true, name: true },
+      });
+      const nameOf = new Map(skillRows.map((s) => [s.id, s.name]));
+      reqSkills = input.requiredSkills.map((s) => ({
+        skillId: s.skillId,
+        name: nameOf.get(s.skillId) ?? s.skillId,
+        minLevel: s.minLevel ?? 1,
+      }));
+    }
+
+    const est =
+      input.estimateHours !== undefined
+        ? input.estimateHours
+        : (existingTask?.remainingHours ?? existingTask?.estimateHours ?? 8);
+    const difficulty = input.difficulty ?? existingTask?.difficulty ?? 3;
+    const allocTask: AllocTask = {
+      id: existingTask?.id ?? 'preview',
+      estimateHours: est,
+      remainingHours: est,
+      progress: existingTask?.progress ?? 0,
+      startDate: input.startDate
+        ? toDate(input.startDate)
+        : (existingTask?.startDate ?? td),
+      dueDate: input.dueDate
+        ? toDate(input.dueDate)
+        : (existingTask?.dueDate ?? null),
+      createdAt: existingTask?.createdAt ?? td,
+      completedAt: existingTask?.completedAt ?? null,
+      sprintEndDate: sprintEnd,
+    };
+
+    const currentWeek = weekStartOf(td);
+    const taskShareThisWeek = Math.max(
+      0.25,
+      shareInWeek(allocTask, currentWeek, td, cal),
+    );
+
+    const [{ users: workloads }, evidenceProfiles, declaredSkills] =
+      await Promise.all([
+        this.computeUsers(project.workspaceId, allMemberIds, td, 2, {
+          today: td,
+        }),
+        this.evidence.profiles(project.workspaceId, allMemberIds, td),
+        this.prisma.userSkill.findMany({
+          where: {
+            userId: { in: allMemberIds },
+            skill: { workspaceId: project.workspaceId },
+          },
+          select: { userId: true, skillId: true, level: true },
+        }),
+      ]);
+
+    // Kết hợp kỹ năng: ưu tiên mức bằng chứng đã chứng minh, bổ sung mức Skill Matrix tự khai/PM đặt
+    const combinedLevels = new Map<string, Map<string, number>>();
+    for (const uid of allMemberIds) {
+      const m = new Map<string, number>();
+      for (const ds of declaredSkills.filter((x) => x.userId === uid)) {
+        m.set(ds.skillId, ds.level);
+      }
+      for (const ev of evidenceProfiles.get(uid) ?? []) {
+        if (isConclusive(ev)) m.set(ev.skillId, ev.level);
+      }
+      combinedLevels.set(uid, m);
+    }
+
+    const perDay = hoursPerDay(settings.defaultCapacityHours, cal);
+    const wlById = new Map(workloads.map((u) => [u.userId, u]));
+    const currentAssignees = new Set(existingTask?.currentAssigneeIds ?? []);
+
+    const simulateUser = async (uid: string) => {
+      const u = wlById.get(uid);
+      const w0 = u?.weeks[0];
+      const effLoadBefore = w0?.effLoadHours ?? 0;
+      const effCap = w0?.effCapacityHours ?? settings.defaultCapacityHours * 0.9;
+      const utilBefore = w0?.utilization ?? 0;
+      const levelBefore = w0?.level ?? 'NORMAL';
+      const burnoutBefore = w0?.riskScore ?? 0;
+      const burnoutLabelBefore = w0?.riskLabel ?? 'NORMAL';
+      const alreadyAssigned = currentAssignees.has(uid);
+
+      const userLevels = combinedLevels.get(uid) ?? new Map<string, number>();
+      const gap = skillGapFactor(userLevels, reqSkills);
+      const sm = skillMatch(userLevels, reqSkills);
+      const metrics = await this.metrics.compute(
+        uid,
+        project.workspaceId,
+        cal,
+        perDay,
+        settings.workload.ear.smoothingHours,
+        settings.workload.ear.windowWeeks,
+        td,
+      );
+      const addedEff = alreadyAssigned
+        ? 0
+        : round2(
+            hoursEff(est, metrics.ear, difficulty, gap) *
+              taskShareThisWeek *
+              (w0?.switchPenalty ?? 1),
+          );
+      const effLoadAfter = round2(effLoadBefore + addedEff);
+      const utilAfter = round2(
+        Number.isFinite(utilizationOf(effLoadAfter, effCap))
+          ? utilizationOf(effLoadAfter, effCap)
+          : 9.99,
+      );
+      const levelAfter = levelOf(utilAfter, thresholds);
+      const consecutive = await this.metrics.consecutiveHighWeeks(
+        uid,
+        project.workspaceId,
+        currentWeek,
+        thresholds.full,
+      );
+      const burnAfter = burnoutScore(
+        {
+          utilization: utilAfter,
+          consecutiveHighWeeks: consecutive,
+          overdueTasks: metrics.overdueOpen,
+          openTasks: metrics.openTasks + (alreadyAssigned ? 0 : 1),
+          ear4w: metrics.ear4w,
+          ear8w: metrics.ear8w,
+          onTimeRate: metrics.onTimeRate,
+          lowCheckinTwice: false,
+        },
+        settings.workload.burnout,
+      );
+      return {
+        u,
+        effLoadBefore,
+        effLoadAfter,
+        effCap,
+        utilBefore,
+        utilAfter,
+        levelBefore,
+        levelAfter,
+        burnoutBefore,
+        burnoutLabelBefore,
+        burnAfter,
+        addedEff,
+        sm,
+      };
+    };
+
+    const targetIds = [...new Set(input.assigneeIds)].filter((id) =>
+      wlById.has(id),
+    );
+    const targets: AssignmentTargetImpact[] = [];
+    for (const uid of targetIds) {
+      const sim = await simulateUser(uid);
+      const mem = assignableMembers.find((m) => m.userId === uid)!.user;
+      const isBurnout =
+        sim.burnAfter.label === 'BURNOUT_RISK' ||
+        sim.utilAfter > thresholds.overload;
+      const isWarning =
+        isBurnout ||
+        sim.utilAfter >= thresholds.full ||
+        sim.burnAfter.label === 'WATCH';
+      const pctBefore = Math.round(sim.utilBefore * 100);
+      const pctAfter = Math.round(sim.utilAfter * 100);
+      const burnoutScoreAfter =
+        sim.utilAfter >= sim.utilBefore
+          ? Math.max(sim.burnoutBefore, sim.burnAfter.score)
+          : sim.burnAfter.score;
+      const reason = isBurnout
+        ? `${mem.fullName} sẽ tăng tải từ ${pctBefore}% lên ${pctAfter}% (${sim.effLoadAfter}/${sim.effCap}h), vượt ngưỡng an toàn (${Math.round(thresholds.overload * 100)}%) — nguy cơ Burnout ${burnoutScoreAfter}/100.`
+        : isWarning
+          ? `${mem.fullName} chạm ngưỡng đầy tải (${pctBefore}% → ${pctAfter}%), cần cân nhắc san sẻ.`
+          : `${mem.fullName} còn đủ tải (${pctBefore}% → ${pctAfter}%).`;
+      targets.push({
+        userId: uid,
+        fullName: mem.fullName,
+        shortName: mem.shortName,
+        avatarUrl: mem.avatarUrl,
+        utilizationBefore: sim.utilBefore,
+        utilizationAfter: sim.utilAfter,
+        levelBefore: sim.levelBefore,
+        levelAfter: sim.levelAfter,
+        burnoutScoreBefore: sim.burnoutBefore,
+        burnoutScoreAfter,
+        burnoutLabelBefore: sim.burnoutLabelBefore,
+        burnoutLabelAfter: sim.burnAfter.label,
+        effLoadBefore: sim.effLoadBefore,
+        effLoadAfter: sim.effLoadAfter,
+        effCapacityHours: sim.effCap,
+        addedHoursEff: sim.addedEff,
+        isWarning,
+        isBurnout,
+        reason,
+      });
+    }
+
+    const hasWarning = targets.some((t) => t.isWarning);
+    const hasBurnoutRisk = targets.some((t) => t.isBurnout);
+
+    // Tạo danh sách ứng viên tái phân bổ tối ưu (loại những người đang được chọn gây quá tải)
+    const targetSet = new Set(targetIds);
+    const suggestions: Array<ReallocationCandidate & { _score: number }> = [];
+    if (hasWarning) {
+      for (const m of assignableMembers) {
+        if (targetSet.has(m.userId)) continue;
+        const sim = await simulateUser(m.userId);
+        // Không gợi ý người cũng đang hoặc sẽ quá tải
+        if (sim.utilAfter > thresholds.overload) continue;
+        const skillMatchPct = Math.round(sim.sm.avg * 100);
+        const matchedSkills = sim.sm.items
+          .filter((it) => it.level >= it.required)
+          .map((it) => `${it.name} Lv.${it.level}`);
+        const headroom = Math.max(0, 1.1 - sim.utilAfter);
+        const score = skillMatchPct * 0.6 + headroom * 60 - sim.utilAfter * 25;
+        const skillSummary =
+          matchedSkills.length > 0
+            ? `đáp ứng kỹ năng (${matchedSkills.join(', ')})`
+            : reqSkills.length > 0
+              ? `khớp kỹ năng ${skillMatchPct}%`
+              : 'phù hợp nhận việc';
+        suggestions.push({
+          userId: m.userId,
+          fullName: m.user.fullName,
+          shortName: m.user.shortName,
+          avatarUrl: m.user.avatarUrl,
+          utilizationBefore: sim.utilBefore,
+          utilizationAfter: sim.utilAfter,
+          levelAfter: sim.levelAfter,
+          burnoutScoreAfter: sim.burnAfter.score,
+          skillMatchPct,
+          matchedSkills,
+          reason: `${m.user.fullName} ${skillSummary}, tải sau khi nhận chỉ ${Math.round(sim.utilAfter * 100)}% (Burnout ${sim.burnAfter.score}/100).`,
+          _score: score,
+        });
+      }
+      suggestions.sort((a, b) => b._score - a._score);
+    }
+
+    return {
+      hasWarning,
+      hasBurnoutRisk,
+      thresholds,
+      targets,
+      suggestions: suggestions.slice(0, 3).map(({ _score: _, ...rest }) => rest),
+    };
   }
 
   /** Các việc làm nên mức kỹ năng của một người — để giải thích "vì sao mức 3". */

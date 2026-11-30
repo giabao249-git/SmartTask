@@ -33,6 +33,15 @@ import {
   type ProposalAction,
 } from './draft-items';
 
+/** Snapshot mỗi lần vá/bỏ để hỗ trợ Hoàn tác (Undo) tất định ở backend. */
+export interface ProposalSnapshot {
+  version: number;
+  action: StructuredAction;
+  itemStatus: ItemStatusMap;
+  summary: string;
+  at: string;
+}
+
 /** `ai_proposals.payload` — action đã validate + yêu cầu gốc + ánh xạ Validator đã đối chiếu. */
 export interface ProposalPayload {
   request: {
@@ -48,6 +57,8 @@ export interface ProposalPayload {
   resolution?: DecomposeResolution;
   /** Item người sửa tay trên panel → ai_feedback EDITED (CHANGED_HOURS) khi duyệt (docs 12 §5) */
   edited?: Record<string, true>;
+  /** Lịch sử tối đa 10 snapshot gần nhất để Hoàn tác (Undo) không cần LLM đoán lại giá trị cũ */
+  history?: ProposalSnapshot[];
   /** Kết quả duyệt (giữ tương thích Phase 7: createdTaskIds/tasks) */
   applied?: {
     taskIds: string[];
@@ -340,21 +351,72 @@ export class ProposalsService {
     action: ProposalAction,
     validation: ValidationResult | null,
     resolution: DecomposeResolution | undefined,
-    opts: { editedKey?: string } = {},
+    opts: {
+      editedKey?: string;
+      codeMap?: CodeMap;
+      replaceCodeMap?: CodeMap;
+      sprintId?: string | null;
+      historySummary?: string;
+      skipHistory?: boolean;
+    } = {},
   ): Promise<ProposalRow> {
     const payload = row.payload as unknown as ProposalPayload;
+    const prevHistory = payload.history ?? [];
+    const nextHistory: ProposalSnapshot[] = opts.skipHistory
+      ? prevHistory
+      : [
+          ...prevHistory.slice(-9),
+          {
+            version: row.version,
+            action: payload.action,
+            itemStatus: (row.itemStatus ?? {}) as ItemStatusMap,
+            summary: opts.historySummary ?? `Trước v${row.version + 1}`,
+            at: new Date().toISOString(),
+          },
+        ];
     const next: ProposalPayload = {
       ...payload,
+      request:
+        opts.sprintId !== undefined
+          ? { ...payload.request, sprintId: opts.sprintId }
+          : payload.request,
       action,
       resolution: resolution ?? payload.resolution,
+      history: nextHistory,
       edited: opts.editedKey
         ? { ...(payload.edited ?? {}), [opts.editedKey]: true }
         : payload.edited,
     };
+    const prevMap = (row.codeMap ?? {}) as Partial<CodeMap> & {
+      drafts?: Record<string, string>;
+    };
+    let mergedCodeMap: (CodeMap & { drafts?: Record<string, string> }) | undefined;
+    if (opts.replaceCodeMap) {
+      mergedCodeMap = {
+        ...opts.replaceCodeMap,
+        ...(prevMap.drafts ? { drafts: prevMap.drafts } : {}),
+      };
+    } else if (opts.codeMap) {
+      // KHÔNG BAO GIỜ ghi đè key đã tồn tại trong prevMap (tránh làm hỏng mã tN/uN của các item cũ trong cùng proposal)
+      const safeMerge = (
+        oldRec: Record<string, string> | undefined,
+        addRec: Record<string, string> | undefined,
+      ) => ({ ...(addRec ?? {}), ...(oldRec ?? {}) });
+      mergedCodeMap = {
+        users: safeMerge(prevMap.users, opts.codeMap.users),
+        tasks: safeMerge(prevMap.tasks, opts.codeMap.tasks),
+        sprints: safeMerge(prevMap.sprints, opts.codeMap.sprints),
+        skills: safeMerge(prevMap.skills, opts.codeMap.skills),
+        ...(prevMap.drafts ? { drafts: prevMap.drafts } : {}),
+      };
+    }
     const updated = await this.prisma.aiProposal.update({
       where: { id: row.id },
       data: {
         payload: next as unknown as Prisma.InputJsonValue,
+        ...(mergedCodeMap
+          ? { codeMap: mergedCodeMap as unknown as Prisma.InputJsonValue }
+          : {}),
         validationResult: (validation ??
           Prisma.JsonNull) as unknown as Prisma.InputJsonValue,
         version: { increment: 1 },
@@ -379,7 +441,8 @@ export class ProposalsService {
     keys: string[] | 'all',
     reason?: string,
   ): Promise<ProposalRow> {
-    const items = { ...((row.itemStatus ?? {}) as ItemStatusMap) };
+    const prevItems = (row.itemStatus ?? {}) as ItemStatusMap;
+    const items = { ...prevItems };
     const targets =
       keys === 'all'
         ? Object.keys(items).filter((k) => items[k] === 'DRAFT')
@@ -387,8 +450,22 @@ export class ProposalsService {
     const changed = targets.filter((k) => items[k] === 'DRAFT');
     if (!changed.length) return row;
     for (const k of changed) items[k] = 'DISCARDED';
-    const action = (row.payload as unknown as ProposalPayload)
-      .action as ProposalAction;
+    const payload = row.payload as unknown as ProposalPayload;
+    const action = payload.action as ProposalAction;
+    const nextHistory: ProposalSnapshot[] = [
+      ...(payload.history ?? []).slice(-9),
+      {
+        version: row.version,
+        action: payload.action,
+        itemStatus: prevItems,
+        summary: `Trước khi bỏ ${changed.join(', ')}`,
+        at: new Date().toISOString(),
+      },
+    ];
+    const nextPayload: ProposalPayload = {
+      ...payload,
+      history: nextHistory,
+    };
     const byKey = new Map(itemsOf(action).map((i) => [i.draftKey, i]));
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.aiFeedback.createMany({
@@ -404,6 +481,7 @@ export class ProposalsService {
       return tx.aiProposal.update({
         where: { id: row.id },
         data: {
+          payload: nextPayload as unknown as Prisma.InputJsonValue,
           itemStatus: items,
           status: deriveStatus(items),
           version: { increment: 1 },
@@ -413,6 +491,48 @@ export class ProposalsService {
     });
     this.emitUpdated(updated);
     return updated;
+  }
+
+  /** Hoàn tác (Undo) `steps` bước chỉnh sửa/bỏ gần nhất từ snapshot backend — không để LLM đoán lại giá trị cũ. */
+  async undoLast(
+    row: ProposalRow,
+    steps = 1,
+  ): Promise<{ row: ProposalRow; restoredVersion: number; summary: string } | null> {
+    const payload = row.payload as unknown as ProposalPayload;
+    const history = payload.history ?? [];
+    if (!history.length) return null;
+    const count = Math.min(Math.max(1, steps), history.length);
+    const targetIdx = history.length - count;
+    const snap = history[targetIdx];
+    const remainingHistory = history.slice(0, targetIdx);
+    const currentStatuses = (row.itemStatus ?? {}) as ItemStatusMap;
+    // Giữ nguyên các item đã APPLIED (không thể undo task đã ghi thật vào DB)
+    const restoredStatuses: ItemStatusMap = { ...snap.itemStatus };
+    for (const [k, st] of Object.entries(currentStatuses)) {
+      if (st === 'APPLIED') restoredStatuses[k] = 'APPLIED';
+    }
+    const nextPayload: ProposalPayload = {
+      ...payload,
+      action: snap.action,
+      history: remainingHistory,
+    };
+    const updated = await this.prisma.aiProposal.update({
+      where: { id: row.id },
+      data: {
+        payload: nextPayload as unknown as Prisma.InputJsonValue,
+        itemStatus: restoredStatuses,
+        status: deriveStatus(restoredStatuses),
+        validationResult: Prisma.JsonNull as unknown as Prisma.InputJsonValue,
+        version: { increment: 1 },
+      },
+      select: PROPOSAL_SELECT,
+    });
+    this.emitUpdated(updated);
+    return {
+      row: updated,
+      restoredVersion: snap.version,
+      summary: snap.summary,
+    };
   }
 
   /** Ghi kết quả duyệt (Executor đã tạo/sửa xong): item → APPLIED, applied_map, feedback ACCEPTED/EDITED, trạng thái suy lại. */

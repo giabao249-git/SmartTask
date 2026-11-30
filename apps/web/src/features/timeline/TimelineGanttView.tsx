@@ -26,17 +26,22 @@ import { describeError as errInfo } from "@/lib/api";
 import { toast } from "sonner";
 
 const DAY = 86_400_000;
-/** Độ rộng một ngày (px). Các mức có sẵn là điểm nhảy nhanh; Ctrl+cuộn / nút ± cho phép mọi giá trị giữa MIN và MAX. */
-const PRESETS = { day: 56, week: 24, month: 10 } as const;
+/** Độ rộng một ngày (px). Giới hạn thu nhỏ/phóng to hợp lý (10–72px/ngày) để trục ngày & thanh việc luôn đọc được. */
+const PRESETS = { day: 52, week: 24, month: 12 } as const;
 type Preset = keyof typeof PRESETS;
-const PX_MIN = 4;
-const PX_MAX = 120;
-const clampPx = (v: number) => Math.min(PX_MAX, Math.max(PX_MIN, v));
+const PX_MIN = 10;
+const PX_MAX = 72;
+const clampPx = (v: number) => Math.min(PX_MAX, Math.max(PX_MIN, Math.round(v * 10) / 10));
 
 const toDay = (iso: string) => Math.floor(new Date(iso).getTime() / DAY);
 const fmt = (dayIdx: number) => {
   const d = new Date(dayIdx * DAY);
   return `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+};
+
+const fmtMonth = (dayIdx: number) => {
+  const d = new Date(dayIdx * DAY);
+  return `Th${d.getUTCMonth() + 1}/${String(d.getUTCFullYear()).slice(-2)}`;
 };
 
 const fmtDate = (iso: string | null) => {
@@ -150,7 +155,6 @@ function TaskHoverCard({ task, projectKey, columnName, isOverdue, today }: TaskH
 }
 
 const ROW = 38;
-const SIDEBAR_WIDTH = 390;
 
 /** Gantt tương tác cao (UC-13): lấp đầy viewport, xem trước hover, thanh theo ngày bắt đầu–hạn, nhóm sprint, đường hôm nay, quá hạn, kéo thả điều chỉnh */
 export function TimelineGanttView() {
@@ -159,8 +163,12 @@ export function TimelineGanttView() {
   const auth = useAuth();
   const sprints = useSprints(project.id);
   const [px, setPx] = React.useState<number>(PRESETS.week);
-  const zoom: Preset = px >= 40 ? "day" : px >= 16 ? "week" : "month";
+  const zoom: Preset = px >= 38 ? "day" : px >= 17 ? "week" : "month";
   const scrollBoxRef = React.useRef<HTMLDivElement>(null);
+  const [viewportWidth, setViewportWidth] = React.useState<number>(1100);
+  const sidebarWidth = viewportWidth < 640 ? 210 : viewportWidth < 1024 ? 270 : 340;
+  const sidebarWidthRef = React.useRef(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
   const pxRef = React.useRef(px);
   pxRef.current = px;
   /** Điểm neo khi đổi zoom: ngày đang nằm dưới con trỏ (hoặc giữa khung) phải đứng yên sau khi co giãn. */
@@ -239,12 +247,39 @@ export function TimelineGanttView() {
     () => f.applyQuick(tasksQuery.data ?? [], auth.user?.id).filter((t) => t.startDate || t.dueDate),
     [tasksQuery.data, f, auth.user?.id],
   );
+
+  // Theo dõi chiều rộng thực của khung cuộn để khi thu nhỏ timeline sẽ tự động mở rộng thêm ngày phủ kín màn hình
+  React.useEffect(() => {
+    const box = scrollBoxRef.current;
+    if (!box) return;
+    const updateWidth = () => {
+      const w = box.clientWidth;
+      if (w > 0) setViewportWidth(w);
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [rows.length]);
+
   const range = React.useMemo(() => {
-    if (!rows.length) return { start: today - 7, end: today + 21 };
-    const starts = rows.map((t) => toDay(t.startDate ?? t.dueDate!));
-    const ends = rows.map((t) => toDay(t.dueDate ?? t.startDate!));
-    return { start: Math.min(...starts, today) - 2, end: Math.max(...ends, today) + 3 };
-  }, [rows, today]);
+    const baseStart = rows.length
+      ? Math.min(...rows.map((t) => toDay(t.startDate ?? t.dueDate!)), today) - 3
+      : today - 7;
+    const baseEnd = rows.length
+      ? Math.max(...rows.map((t) => toDay(t.dueDate ?? t.startDate!)), today) + 5
+      : today + 21;
+    const availableW = Math.max(320, viewportWidth - sidebarWidth);
+    const minDaysToFill = Math.ceil(availableW / px) + 7;
+    const baseDays = baseEnd - baseStart + 1;
+    if (baseDays >= minDaysToFill) {
+      return { start: baseStart, end: baseEnd };
+    }
+    const extra = minDaysToFill - baseDays;
+    const padBefore = Math.min(7, Math.floor(extra * 0.2));
+    const padAfter = extra - padBefore;
+    return { start: baseStart - padBefore, end: baseEnd + padAfter };
+  }, [rows, today, viewportWidth, sidebarWidth, px]);
   const days = range.end - range.start + 1;
   const rangeStartRef = React.useRef(range.start);
   rangeStartRef.current = range.start;
@@ -253,12 +288,14 @@ export function TimelineGanttView() {
   const zoomTo = (next: number, clientX?: number) => {
     const vp = viewport();
     const target = clampPx(next);
+    if (target === pxRef.current) return;
     if (vp) {
       const rect = vp.getBoundingClientRect();
-      const offset = clientX !== undefined ? clientX - rect.left : (rect.width + SIDEBAR_WIDTH) / 2;
-      // vị trí ngày dưới con trỏ, tính theo px hiện tại (cột trái sticky nên trừ SIDEBAR_WIDTH)
-      const day = (vp.scrollLeft + offset - SIDEBAR_WIDTH) / pxRef.current;
-      anchorRef.current = { day, offset };
+      const sw = sidebarWidthRef.current;
+      const offset = clientX !== undefined ? clientX - rect.left : (rect.width + sw) / 2;
+      // neo theo ngày tuyệt đối (UTC day index) để kể cả khi range.start mở rộng vẫn đứng đúng vị trí
+      const absDay = rangeStartRef.current + (vp.scrollLeft + offset - sw) / pxRef.current;
+      anchorRef.current = { day: absDay, offset };
     }
     setPx(target);
   };
@@ -266,8 +303,8 @@ export function TimelineGanttView() {
     const a = anchorRef.current;
     const vp = viewport();
     anchorRef.current = null;
-    if (a && vp) vp.scrollLeft = Math.max(0, a.day * px + SIDEBAR_WIDTH - a.offset);
-  }, [px]);
+    if (a && vp) vp.scrollLeft = Math.max(0, (a.day - range.start) * px + sidebarWidth - a.offset);
+  }, [px, range.start, sidebarWidth]);
 
   // Ctrl/⌘ + cuộn = zoom timeline thay vì zoom cả trang. Phải gắn bằng addEventListener không-passive
   // vì onWheel của React là passive, không preventDefault được.
@@ -341,12 +378,15 @@ export function TimelineGanttView() {
               ? "Kéo thanh để dời ngày, kéo mép phải để đổi hạn · Ctrl + cuộn để phóng to/thu nhỏ · bấm để mở chi tiết."
               : "Chế độ xem · Ctrl + cuộn để phóng to/thu nhỏ · bấm để mở chi tiết."}
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center rounded-md border border-border/80 bg-background">
-              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-none rounded-l-md" onClick={() => zoomTo(pxRef.current / 1.25)} disabled={px <= PX_MIN} aria-label="Thu nhỏ" title="Thu nhỏ (Ctrl + cuộn xuống)">
+              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-none rounded-l-md" onClick={() => zoomTo(pxRef.current / 1.25)} disabled={px <= PX_MIN} aria-label="Thu nhỏ" title={`Thu nhỏ (tối thiểu ${PX_MIN}px/ngày)`}>
                 <ZoomOut className="h-3.5 w-3.5" />
               </Button>
-              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-none rounded-r-md border-l border-border/60" onClick={() => zoomTo(pxRef.current * 1.25)} disabled={px >= PX_MAX} aria-label="Phóng to" title="Phóng to (Ctrl + cuộn lên)">
+              <span className="px-2 text-[11px] font-mono text-muted-foreground tabular-nums select-none border-l border-border/60" title="Tỷ lệ thu phóng hiện tại">
+                {Math.round((px / PRESETS.week) * 100)}%
+              </span>
+              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-none rounded-r-md border-l border-border/60" onClick={() => zoomTo(pxRef.current * 1.25)} disabled={px >= PX_MAX} aria-label="Phóng to" title={`Phóng to (tối đa ${PX_MAX}px/ngày)`}>
                 <ZoomIn className="h-3.5 w-3.5" />
               </Button>
             </div>
@@ -389,7 +429,7 @@ export function TimelineGanttView() {
                 </CardTitle>
               </div>
               <div className="flex items-center gap-3 text-xs text-muted-foreground flex-wrap">
-                <div className="flex items-center gap-2.5 text-[11px]">
+                <div className="flex items-center gap-2.5 text-[11px] flex-wrap">
                   <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-destructive inline-block" /> Hôm nay</span>
                   <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-xs bg-destructive/60 border border-destructive inline-block" /> Quá hạn</span>
                   <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-xs bg-sky-500/60 border border-sky-500 inline-block" /> Đang chạy</span>
@@ -401,18 +441,18 @@ export function TimelineGanttView() {
 
             <CardContent className="p-0 flex-1 min-h-0 flex flex-col overflow-hidden">
               <ScrollArea ref={scrollBoxRef} className="w-full flex-1 min-h-0">
-                <div className="flex" style={{ minWidth: SIDEBAR_WIDTH + days * px, minHeight: gridHeight }}>
+                <div className="flex" style={{ minWidth: sidebarWidth + days * px, minHeight: gridHeight }}>
                   {/* Cột trái: Danh sách công việc */}
                   <div
                     className="shrink-0 border-r border-border/60 sticky left-0 bg-card z-20 shadow-xs"
-                    style={{ width: SIDEBAR_WIDTH, minHeight: gridHeight }}
+                    style={{ width: sidebarWidth, minHeight: gridHeight }}
                   >
                     <div className="h-8 border-b border-border/60 px-3 flex items-center text-[11px] font-semibold text-foreground/70 uppercase tracking-wider bg-muted/40">
                       Công việc & Phân công
                     </div>
                     {groups.map((g) => (
                       <React.Fragment key={g.id}>
-                        <div className="h-[38px] px-3 flex items-center text-xs font-semibold bg-muted border-b border-border/60 text-foreground">
+                        <div className="h-[38px] px-3 flex items-center text-xs font-semibold bg-muted border-b border-border/60 text-foreground truncate">
                           {g.name}
                         </div>
                         {g.tasks.map((t) => {
@@ -469,23 +509,37 @@ export function TimelineGanttView() {
                   </div>
 
                   {/* Vùng Timeline biểu đồ Gantt bên phải */}
-                  <div className="relative flex-1" style={{ width: days * px, minHeight: gridHeight, height: gridHeight }}>
+                  <div className="relative shrink-0" style={{ width: days * px, minHeight: gridHeight, height: gridHeight }}>
                     {/* Trục ngày header */}
-                    <div className="h-8 border-b border-border/60 sticky top-0 bg-background z-10 text-[11px] text-foreground/75">
+                    <div className="h-8 border-b border-border/60 sticky top-0 bg-background z-10 text-[11px] text-foreground/75 overflow-hidden">
                       {Array.from({ length: days }).map((_, i) => {
                         const d = range.start + i;
                         const date = new Date(d * DAY);
                         const dow = date.getUTCDay();
-                        const show = zoom === "day" || (zoom === "week" && dow === 1) || (zoom === "month" && date.getUTCDate() === 1);
+                        const dom = date.getUTCDate();
+                        const isMonthStart = dom === 1;
+                        const show =
+                          zoom === "day"
+                            ? true
+                            : zoom === "week"
+                            ? dow === 1
+                            : dow === 1 || isMonthStart;
                         if (!show) return null;
-                        const span = zoom === "day" ? 1 : zoom === "week" ? 7 : 30;
+                        // Ở chế độ Tháng, nếu ngày 1 quá gần thứ Hai kế cận (<= 2 ngày) thì ưu tiên nhãn đầu tháng tránh đè chữ
+                        if (zoom === "month" && dow === 1 && !isMonthStart && dom <= 3) return null;
+                        const span = zoom === "day" ? 1 : 7;
                         return (
                           <div
                             key={i}
-                            className="absolute bottom-0 h-full border-l border-border pl-1.5 flex items-center whitespace-nowrap font-mono font-medium"
+                            className={cn(
+                              "absolute bottom-0 h-full border-l pl-1.5 flex items-center whitespace-nowrap font-mono",
+                              zoom === "month" && isMonthStart
+                                ? "border-border font-semibold text-foreground"
+                                : "border-border/70 font-medium text-foreground/75",
+                            )}
                             style={{ left: i * px, width: span * px }}
                           >
-                            {fmt(d)}
+                            {zoom === "month" && isMonthStart ? fmtMonth(d) : fmt(d)}
                           </div>
                         );
                       })}
@@ -514,7 +568,7 @@ export function TimelineGanttView() {
                       style={{ left: (today - range.start) * px + px / 2 }}
                       title="Hôm nay"
                     >
-                      <div className="absolute -top-1 -translate-x-1/2 bg-destructive text-destructive-foreground text-[9px] font-bold px-1 rounded shadow-xs">
+                      <div className="absolute top-1 -translate-x-1/2 bg-destructive text-destructive-foreground text-[9px] font-bold px-1.5 py-0.5 rounded shadow-xs whitespace-nowrap leading-none">
                         Hôm nay
                       </div>
                     </div>

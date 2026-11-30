@@ -143,7 +143,7 @@ function BlockView({ block, projectId, animate = false, onDone }: { block: Query
   switch (block.kind) {
     case "stat_row":
       return (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(108px,1fr))] gap-2">
           {block.items.map((s, i) => (
             <Stat key={i} stat={s} />
           ))}

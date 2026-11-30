@@ -39,27 +39,158 @@ const obj = (
   ...(required.length ? { required } : {}),
 });
 
-const draftTask = obj(
-  {
-    draftKey: str('d1, d2, …'),
-    title: str(),
-    description: str(),
-    estimateHours: num('0.5–40'),
-    taskType: {
-      type: 'string',
-      enum: ['STORY', 'TASK', 'BUG'],
+const draftTask: JsonSchema = {
+  ...obj(
+    {
+      draftKey: str('d1, d2, …'),
+      title: str(),
+      description: str(),
+      estimateHours: num('0.5–40'),
+      taskType: {
+        type: 'string',
+        enum: ['STORY', 'TASK', 'BUG'],
+      },
+      priority: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] },
+      difficulty: int('1–5'),
+      requiredSkills: arr(
+        obj({ skill: str('mã k'), minLevel: int('1–5') }, ['skill']),
+      ),
+      subtasks: arr(obj({ title: str(), estimateHours: num() }, ['title'])),
+      dependsOn: arr(str('draftKey khác')),
+      suggestedAssignee: str(
+        'BẮT BUỘC điền mã u (VD: u2, u3) của thành viên phù hợp Skill Matrix và còn giờ trống',
+      ),
+      start: str('YYYY-MM-DD'),
+      due: str('YYYY-MM-DD'),
+      sprint: str('mã s'),
+      reason: str('lý do chọn người và ước lượng'),
     },
-    priority: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] },
-    difficulty: int('1–5'),
-    requiredSkills: arr(
-      obj({ skill: str('mã k'), minLevel: int('1–5') }, ['skill']),
-    ),
-    subtasks: arr(obj({ title: str(), estimateHours: num() }, ['title'])),
-    dependsOn: arr(str('draftKey khác')),
-    suggestedAssignee: str('mã u hoặc bỏ trống'),
+    ['draftKey', 'title', 'estimateHours', 'suggestedAssignee'],
+  ),
+  propertyOrdering: [
+    'draftKey',
+    'title',
+    'estimateHours',
+    'difficulty',
+    'requiredSkills',
+    'suggestedAssignee',
+    'reason',
+    'taskType',
+    'priority',
+    'start',
+    'due',
+    'sprint',
+    'description',
+    'subtasks',
+    'dependsOn',
+  ],
+};
+
+const patchProperties: Record<string, JsonSchema> = {
+  title: str(),
+  taskType: { type: 'string', enum: ['STORY', 'TASK', 'BUG'] },
+  subtasks: arr(obj({ title: str(), estimateHours: num() }, ['title'])),
+  subtasksMode: {
+    type: 'string',
+    enum: ['replace', 'append'],
+    description: 'replace (mặc định) hoặc append để nối thêm subtask',
+  },
+  description: { type: 'string', nullable: true },
+  estimateHours: { type: 'number', nullable: true },
+  priority: {
+    type: 'string',
+    enum: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'],
+  },
+  difficulty: int(),
+  requiredSkills: arr(obj({ skill: str(), minLevel: int() }, ['skill'])),
+  dependsOn: arr(str()),
+  suggestedAssignee: {
+    type: 'string',
+    nullable: true,
+    description: 'mã u; null = bỏ giao',
+  },
+  start: { type: 'string', nullable: true, description: 'YYYY-MM-DD' },
+  due: { type: 'string', nullable: true, description: 'YYYY-MM-DD' },
+  sprint: { type: 'string', nullable: true, description: 'mã s' },
+  status: str('CHỈ cho task thật: tên cột hoặc statusKey (TODO/IN_PROGRESS/DONE/Đang làm…)'),
+};
+
+const patchOrdering = [
+  'estimateHours',
+  'difficulty',
+  'suggestedAssignee',
+  'due',
+  'start',
+  'priority',
+  'status',
+  'sprint',
+  'title',
+  'description',
+  'taskType',
+  'requiredSkills',
+  'dependsOn',
+  'subtasks',
+  'subtasksMode',
+];
+
+const patchObjectSchema: JsonSchema = {
+  ...obj(patchProperties),
+  propertyOrdering: patchOrdering,
+};
+
+const whereFilterSchema: JsonSchema = obj({
+  scope: { type: 'string', enum: ['DRAFT', 'REAL_TASKS'] },
+  assignee: { type: 'string', nullable: true, description: 'mã u; null = chưa giao' },
+  status: { type: 'string', enum: ['TODO', 'IN_PROGRESS', 'OPEN', 'DONE'] },
+  taskType: { type: 'string', enum: ['STORY', 'TASK', 'BUG'] },
+  priority: { type: 'string', enum: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] },
+  skill: str('mã k'),
+  keyword: str('từ khoá tiêu đề/mô tả'),
+});
+
+const taskUpdateOpSchema: JsonSchema = obj(
+  {
+    targetTask: str('mã task thật tN'),
+    targetTasks: arr(str('mã task thật tN')),
+    targetDraftKeys: arr(str('mã bản nháp dN')),
+    where: whereFilterSchema,
+    patch: patchObjectSchema,
     reason: str(),
   },
-  ['draftKey', 'title', 'estimateHours'],
+  ['patch'],
+);
+
+const draftItemCreateSchema: JsonSchema = obj(
+  {
+    ...(draftTask.properties as Record<string, JsonSchema>),
+    assignee: str('mã u'),
+  },
+  ['draftKey', 'title'],
+);
+
+const batchOperationSchema: JsonSchema = obj(
+  {
+    op: {
+      type: 'string',
+      enum: ['UPDATE', 'CREATE', 'DISCARD', 'SPLIT', 'MERGE', 'REBALANCE', 'SWAP', 'UNDO'],
+    },
+    targetDraftKeys: arr(str('mã dN')),
+    targetTasks: arr(str('mã tN')),
+    where: whereFilterSchema,
+    patch: patchObjectSchema,
+    drafts: arr(draftItemCreateSchema),
+    sprint: str('mã s'),
+    all: { type: 'boolean' },
+    sourceDraftKey: str('SPLIT: mã dN nguồn'),
+    sourceDraftKeys: arr(str('MERGE: danh sách dN nguồn')),
+    scope: { type: 'string', enum: ['DRAFT', 'REAL_TASKS', 'BOTH'] },
+    overloadedUser: str('REBALANCE: mã u đang quá tải'),
+    userA: str('SWAP: mã u người thứ nhất'),
+    userB: str('SWAP: mã u người thứ hai'),
+    steps: int('UNDO: số bước hoàn tác (1–5)'),
+    reason: str(),
+  },
+  ['op'],
 );
 
 export const RESPONSE_SCHEMAS: Record<AiPurpose, JsonSchema> = {
@@ -89,7 +220,7 @@ export const RESPONSE_SCHEMAS: Record<AiPurpose, JsonSchema> = {
     ['type', 'reply', 'riskLevel'],
   ),
   ASSIGN: obj({ type: str(), reply: str() }, ['type', 'reply']),
-  // Chat: một schema PHẲNG gộp mọi trường của 10 loại action — Gemini không có oneOf; zod kiểm chặt sau
+  // Chat: một schema PHẲNG gộp mọi trường của 12 loại action — Gemini không có oneOf; zod kiểm chặt sau
   CHAT: obj(
     {
       type: {
@@ -99,6 +230,7 @@ export const RESPONSE_SCHEMAS: Record<AiPurpose, JsonSchema> = {
           'CREATE_TASK_DRAFT',
           'UPDATE_TASK_DRAFT',
           'DISCARD_DRAFT',
+          'BATCH_ACTIONS',
           'ASSIGN_PROPOSAL',
           'REBALANCE_PROPOSAL',
           'RISK_EXPLANATION',
@@ -151,7 +283,7 @@ export const RESPONSE_SCHEMAS: Record<AiPurpose, JsonSchema> = {
                 type: 'string',
                 nullable: true,
                 description:
-                  'MEMBER_PROFILE/ACTIVITY_FEED: mã u, "tôi" → "me"; không nêu người → null',
+                  'MEMBER_PROFILE/ACTIVITY_FEED/ESTIMATION_ACCURACY: mã u, "tôi" → "me"; không nêu người → null',
               },
               groupUsageBy: {
                 type: 'string',
@@ -185,71 +317,43 @@ export const RESPONSE_SCHEMAS: Record<AiPurpose, JsonSchema> = {
           'DECOMPOSE/CREATE: mã s của sprint người dùng nêu ("cho sprint 2"); không nêu hoặc type khác → null',
       },
       tasks: arr(draftTask),
-      drafts: arr(
-        obj(
-          {
-            ...(draftTask.properties as Record<string, JsonSchema>),
-            assignee: str('mã u'),
-            start: str('YYYY-MM-DD'),
-            due: str('YYYY-MM-DD'),
-          },
-          ['draftKey', 'title'],
-        ),
-      ),
+      drafts: arr(draftItemCreateSchema),
       assumptions: arr(str()),
       targetTask: str(
-        'CHỈ mã task thật dạng tN khi sửa task đã có; bản nháp dN phải đặt ở targetDraftKeys. Không dùng thì BỎ HẲN trường này, không gửi chuỗi rỗng',
+        'CHỈ mã task thật dạng tN khi sửa 1 task đã có; nhiều task thật đặt ở targetTasks hoặc updates[]. Bản nháp dN đặt ở targetDraftKeys. Không dùng thì bỏ hẳn.',
+      ),
+      targetTasks: arr(
+        str('mã task thật tN'),
+        'UPDATE_TASK_DRAFT: danh sách nhiều task thật cần áp cùng một patch',
       ),
       targetDraftKeys: arr(
         str('draftKey đang mở, dạng dN'),
         'UPDATE_TASK_DRAFT/DISCARD_DRAFT: bản nháp cần sửa/bỏ; type khác → []',
       ),
+      where: whereFilterSchema,
+      updates: arr(
+        taskUpdateOpSchema,
+        'UPDATE_TASK_DRAFT: danh sách nhiều lệnh sửa với patch khác nhau cho từng task/draft',
+      ),
+      swapAssignees: obj(
+        {
+          userA: str('mã u người 1'),
+          userB: str('mã u người 2'),
+          scope: { type: 'string', enum: ['DRAFT', 'REAL_TASKS', 'BOTH'] },
+        },
+        ['userA', 'userB'],
+      ),
+      operations: arr(
+        batchOperationSchema,
+        'BATCH_ACTIONS: danh sách thao tác đa ý định (UPDATE/CREATE/DISCARD/SPLIT/MERGE/REBALANCE/SWAP/UNDO)',
+      ),
       all: { type: 'boolean', description: 'DISCARD_DRAFT: bỏ mọi nháp' },
       // Đo với Gemini 28/09: không có mô tả thì model hay bỏ hẳn patch rồi vẫn viết "đã điều chỉnh" trong reply
       patch: {
-        ...obj({
-          title: str(),
-          taskType: { type: 'string', enum: ['STORY', 'TASK', 'BUG'] },
-          subtasks: arr(obj({ title: str(), estimateHours: num() }, ['title'])),
-          description: { type: 'string', nullable: true },
-          estimateHours: { type: 'number', nullable: true },
-          priority: {
-            type: 'string',
-            enum: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'],
-          },
-          difficulty: int(),
-          requiredSkills: arr(
-            obj({ skill: str(), minLevel: int() }, ['skill']),
-          ),
-          dependsOn: arr(str()),
-          suggestedAssignee: {
-            type: 'string',
-            nullable: true,
-            description: 'mã u; null = bỏ giao',
-          },
-          start: { type: 'string', nullable: true, description: 'YYYY-MM-DD' },
-          due: { type: 'string', nullable: true, description: 'YYYY-MM-DD' },
-          sprint: { type: 'string', nullable: true, description: 'mã s' },
-        }),
+        ...patchObjectSchema,
         description:
-          'UPDATE_TASK_DRAFT: BẮT BUỘC — chỉ các trường cần đổi, ví dụ {"estimateHours":8,"difficulty":4}; type khác → null',
+          'UPDATE_TASK_DRAFT (đơn hoặc cùng patch): BẮT BUỘC — chỉ các trường cần đổi, ví dụ {"estimateHours":8,"difficulty":4}; nếu dùng updates[] hoặc type khác → null',
         nullable: true,
-        // Gemini mặc định sinh theo ABC và hay bỏ trường sau (đo 28/09: "8 giờ và độ khó 4" → thiếu difficulty)
-        propertyOrdering: [
-          'estimateHours',
-          'difficulty',
-          'suggestedAssignee',
-          'due',
-          'start',
-          'priority',
-          'sprint',
-          'title',
-          'description',
-          'taskType',
-          'requiredSkills',
-          'dependsOn',
-          'subtasks',
-        ],
       },
       resolutionReason: str(),
       assignments: arr(
@@ -310,7 +414,18 @@ const BEFORE_REPLY = [
   'sprint',
   'targetDraftKeys',
   'targetTask',
+  'targetTasks',
+  'where',
   'patch',
+  'updates',
+  'swapAssignees',
+  'operations',
+  'all',
+  'query',
+  'tasks',
+  'drafts',
+  'assignments',
+  'moves',
 ];
 
 /**

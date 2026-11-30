@@ -264,22 +264,23 @@ export function SettingsNotificationsView() {
                     key={tab.id}
                     type="button"
                     onClick={() => handleTabChange(tab.id)}
+                    title={tab.label}
                     className={cn(
-                      "w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left",
+                      "w-full min-w-0 flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left",
                       isActive
                         ? "bg-primary text-primary-foreground shadow-2xs font-semibold"
                         : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
                     )}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
                       <Icon className="h-4 w-4 shrink-0" />
-                      <span>{tab.label}</span>
+                      <span className="truncate">{tab.label}</span>
                     </div>
 
                     {tab.id === "notifications" && unread > 0 && (
                       <Badge
                         variant={isActive ? "secondary" : "destructive"}
-                        className="text-[10px] px-1.5 py-0 h-4 font-mono"
+                        className="text-[10px] px-1.5 py-0 h-4 font-mono shrink-0"
                       >
                         {unread}
                       </Badge>
@@ -293,10 +294,10 @@ export function SettingsNotificationsView() {
           {/* Nhóm 2: WORKSPACE */}
           {workspaceTabs.length > 0 && (
             <div className="space-y-1">
-              <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <span className="truncate">Workspace</span>
                 {ws && (
-                  <Badge variant="outline" className="text-[9px] px-1.5 py-0 font-mono">
+                  <Badge variant="outline" className="text-[9px] px-1.5 py-0 font-mono shrink-0">
                     {ws.role}
                   </Badge>
                 )}
@@ -310,25 +311,26 @@ export function SettingsNotificationsView() {
                     key={tab.id}
                     type="button"
                     onClick={() => handleTabChange(tab.id)}
+                    title={tab.label}
                     className={cn(
-                      "w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left",
+                      "w-full min-w-0 flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer text-left",
                       isActive
                         ? "bg-primary text-primary-foreground shadow-2xs font-semibold"
                         : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
                     )}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
                       <Icon className="h-4 w-4 shrink-0" />
-                      <span>{tab.label}</span>
+                      <span className="truncate">{tab.label}</span>
                     </div>
 
                     {!isAdmin && ["workspace-general", "skills"].includes(tab.id) && (
-                      <Badge variant="outline" className="text-[9px] px-1 py-0 text-muted-foreground border-border/80">
+                      <Badge variant="outline" className="text-[9px] px-1 py-0 text-muted-foreground border-border/80 shrink-0">
                         Chỉ xem
                       </Badge>
                     )}
                     {!isAdmin && tab.id === "workspace-ai" && (
-                      <Badge variant="outline" className="text-[9px] px-1 py-0 text-emerald-600 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10">
+                      <Badge variant="outline" className="text-[9px] px-1 py-0 text-emerald-600 dark:text-emerald-400 border-emerald-500/40 bg-emerald-500/10 shrink-0">
                         BYOK
                       </Badge>
                     )}

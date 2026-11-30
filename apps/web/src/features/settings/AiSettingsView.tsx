@@ -56,25 +56,25 @@ export function AiSettingsView({ workspaceId, canEdit }: AiSettingsViewProps) {
         </Alert>
       )}
 
-      <Tabs value={subTab} onValueChange={setSubTab} className="w-full space-y-4">
-        <TabsList className={cn("grid w-full bg-muted/60 p-1", canEdit ? "sm:w-[680px] grid-cols-4" : "sm:w-[510px] grid-cols-3")}>
-          <TabsTrigger value="configs" className="text-xs gap-1.5 data-[state=active]:font-semibold">
-            <KeyRound className="h-3.5 w-3.5" />
-            Cấu hình API
+      <Tabs value={subTab} onValueChange={setSubTab} className="w-full min-w-0 space-y-4">
+        <TabsList className={cn("grid w-full h-auto bg-muted/60 p-1 gap-1", canEdit ? "max-w-[680px] grid-cols-2 sm:grid-cols-4" : "max-w-[510px] grid-cols-1 sm:grid-cols-3")}>
+          <TabsTrigger value="configs" className="text-xs gap-1.5 min-w-0 data-[state=active]:font-semibold">
+            <KeyRound className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Cấu hình API</span>
           </TabsTrigger>
-          <TabsTrigger value="models" className="text-xs gap-1.5 data-[state=active]:font-semibold">
-            <Cpu className="h-3.5 w-3.5" />
-            Danh mục Model
+          <TabsTrigger value="models" className="text-xs gap-1.5 min-w-0 data-[state=active]:font-semibold">
+            <Cpu className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Danh mục Model</span>
           </TabsTrigger>
           {canEdit && (
-            <TabsTrigger value="usage" className="text-xs gap-1.5 data-[state=active]:font-semibold">
-              <BarChart3 className="h-3.5 w-3.5" />
-              Sổ Token & Chi phí
+            <TabsTrigger value="usage" className="text-xs gap-1.5 min-w-0 data-[state=active]:font-semibold">
+              <BarChart3 className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Sổ Token &amp; Chi phí</span>
             </TabsTrigger>
           )}
-          <TabsTrigger value="policy" className="text-xs gap-1.5 data-[state=active]:font-semibold">
-            <UserCog className="h-3.5 w-3.5" />
-            Chính sách & Danh tính
+          <TabsTrigger value="policy" className="text-xs gap-1.5 min-w-0 data-[state=active]:font-semibold">
+            <UserCog className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Chính sách &amp; Danh tính</span>
           </TabsTrigger>
         </TabsList>
 

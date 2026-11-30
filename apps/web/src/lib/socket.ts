@@ -8,6 +8,7 @@ import { API_URL, tokenStore } from "./api";
  * `project:join` theo dự án đang mở. Client chỉ NHẬN — ghi qua REST. Đổi token → kết nối lại với token mới.
  */
 let socket: Socket | null = null;
+const projectRoomRefs = new Map<string, number>();
 
 export function socketOrigin(): string {
   return API_URL.replace(/\/api\/v1$/, "");
@@ -17,7 +18,11 @@ export function getSocket(): Socket | null {
   const token = tokenStore.get();
   if (!token) return null;
   if (!socket) {
-    socket = io(socketOrigin(), { auth: { token }, transports: ["websocket"], autoConnect: true });
+    socket = io(socketOrigin(), {
+      auth: { token },
+      transports: ["websocket", "polling"],
+      autoConnect: true,
+    });
     tokenStore.subscribe((t) => {
       if (!socket) return;
       if (!t) {
@@ -31,16 +36,27 @@ export function getSocket(): Socket | null {
   return socket;
 }
 
-/** Vào phòng dự án; trả hàm rời phòng để dùng trong useEffect. */
+/** Vào phòng dự án có đếm tham chiếu (ref-count) để unmount 1 component con không rời phòng khi component cha vẫn đang nghe. */
 export function joinProject(projectId: string, view = "board"): () => void {
   const s = getSocket();
   if (!s) return () => undefined;
+  const prev = projectRoomRefs.get(projectId) ?? 0;
+  projectRoomRefs.set(projectId, prev + 1);
   const join = () => s.emit("project:join", { projectId, view }, () => undefined);
   if (s.connected) join();
   s.on("connect", join);
+  let left = false;
   return () => {
+    if (left) return;
+    left = true;
     s.off("connect", join);
-    s.emit("project:leave", { projectId });
+    const next = Math.max(0, (projectRoomRefs.get(projectId) ?? 1) - 1);
+    if (next === 0) {
+      projectRoomRefs.delete(projectId);
+      s.emit("project:leave", { projectId });
+    } else {
+      projectRoomRefs.set(projectId, next);
+    }
   };
 }
 
@@ -66,6 +82,7 @@ export function joinWorkspace(workspaceId: string): () => void {
 }
 
 export function disconnectSocket(): void {
+  projectRoomRefs.clear();
   socket?.disconnect();
   socket = null;
 }

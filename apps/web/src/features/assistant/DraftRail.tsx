@@ -60,6 +60,7 @@ export interface DraftRailProps {
   highlightApply: boolean;
   highlightedKeys: Set<string>;
   itemRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>;
+  hideHeader?: boolean;
 }
 
 const hrs = (n: number) => `${(Math.round(n * 10) / 10).toLocaleString("vi-VN")} h`;
@@ -72,18 +73,20 @@ export function DraftRail(p: DraftRailProps) {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="p-3 border-b border-border/60 bg-muted/20 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2">
-          <Layers className="h-4 w-4 text-info" />
-          <h3 className="text-sm font-semibold text-foreground">Bản nháp trong phiên</h3>
-          <Badge variant="info" className="text-[10px] px-1.5 py-0">
-            {openCount} chờ duyệt
-          </Badge>
+      {!p.hideHeader && (
+        <div className="p-3 border-b border-border/60 bg-muted/20 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Layers className="h-4 w-4 text-info shrink-0" />
+            <h3 className="text-sm font-semibold text-foreground truncate">Bản nháp trong phiên</h3>
+            <Badge variant="info" className="text-[10px] px-1.5 py-0 shrink-0">
+              {openCount} chờ duyệt
+            </Badge>
+          </div>
+          <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground shrink-0" onClick={p.onReload} aria-label="Tải lại bản nháp từ server" title="Tải lại từ server">
+            <RefreshCw className="h-3.5 w-3.5" />
+          </Button>
         </div>
-        <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" onClick={p.onReload} aria-label="Tải lại bản nháp từ server" title="Tải lại từ server">
-          <RefreshCw className="h-3.5 w-3.5" />
-        </Button>
-      </div>
+      )}
 
       {p.versionConflict && (
         <div className="p-3 bg-destructive/10 border-b border-destructive/20">
@@ -133,7 +136,11 @@ function ProposalCard({ proposal, rail: p }: { proposal: ProposalView; rail: Dra
   const canApply = proposal.status === "DRAFT" && draftItems.length > 0;
   const creates = proposal.kind === "DECOMPOSE" || proposal.kind === "TASK_DRAFT";
   const totalHours = draftItems.reduce((s, i) => s + (i.estimateHours ?? 0), 0);
-  const sprintId = proposal.request.sprintId;
+  const actionSprintCode = (proposal.action as { sprint?: string | null } | null)?.sprint;
+  const resolvedActionSprintId = actionSprintCode
+    ? (proposal.codeMap?.sprints?.[actionSprintCode] ?? null)
+    : null;
+  const sprintId = resolvedActionSprintId ?? proposal.request.sprintId;
   const sprintName = sprintId ? (p.sprints.find((s) => s.id === sprintId)?.name ?? null) : null;
   const summary = useSprintSummary(creates && canApply ? sprintId : null);
   const appliedKeys = appliedItems.map((i) => proposal.applied?.tasks.find((t) => t.draftKey === i.draftKey)?.key ?? i.draftKey).join(", ");
@@ -224,11 +231,11 @@ function ProposalCard({ proposal, rail: p }: { proposal: ProposalView; rail: Dra
       </CardContent>
 
       {canApply && (
-        <CardFooter className="p-2.5 border-t border-border/40 flex items-center justify-between gap-2 bg-muted/5">
+        <CardFooter className="p-2.5 border-t border-border/40 flex flex-wrap items-center justify-between gap-2 bg-muted/5">
           <Button variant="ghost" size="sm" disabled={p.busy} onClick={() => p.onReject(proposal)} className="h-8 text-xs text-muted-foreground hover:text-destructive px-2">
             Bỏ cả đề xuất
           </Button>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             {selectedKeys.length > 0 && selectedKeys.length < draftItems.length && (
               <Button
                 variant="outline"
@@ -305,12 +312,16 @@ const PATCH_LABEL: Record<string, string> = {
   priority: "Ưu tiên",
   difficulty: "Độ khó",
   sprint: "Sprint",
+  status: "Cột/Trạng thái",
+  taskType: "Loại việc",
+  subtasks: "Việc con",
   description: "Mô tả",
 };
 
 /** Patch của UPDATE_TASK_DRAFT → "Hạn → 03/10 · Người làm → Minh" (mã u/s đổi sang tên). */
 function patchText(patch: Record<string, unknown>, r: CodeResolver): string {
   return Object.entries(patch)
+    .filter(([k]) => k !== "subtasksMode")
     .map(([k, v]) => {
       const val =
         v === null
@@ -321,7 +332,9 @@ function patchText(patch: Record<string, unknown>, r: CodeResolver): string {
               ? (r.sprint(v) ?? v)
               : (k === "due" || k === "start") && typeof v === "string"
                 ? dm(v)
-                : String(v);
+                : k === "subtasks" && Array.isArray(v)
+                  ? `${v.length} việc con`
+                  : String(v);
       return `${PATCH_LABEL[k] ?? k} → ${val}`;
     })
     .join(" · ");
@@ -418,7 +431,7 @@ function DraftItemCard({ item, projectId, resolver, taskKey, members, selected, 
                   <Edit2 className="h-3.5 w-3.5" />
                 </Button>
               </PopoverTrigger>
-              <PopoverContent className="w-80 p-3 text-xs" align="end">
+              <PopoverContent className="w-[min(20rem,calc(100dvw-1.5rem))] p-3 text-xs" align="end">
                 <EditForm
                   item={item}
                   members={members}
@@ -524,6 +537,7 @@ function EditForm({
   onSubmit: (p: DraftPatch) => void;
   onCancel: () => void;
 }) {
+  const isRealTaskOp = !!item.task && /^(sửa|giao|chuyển)\s+/.test(item.title);
   const [title, setTitle] = React.useState(item.title);
   const [hours, setHours] = React.useState(item.estimateHours != null ? String(item.estimateHours) : "");
   const [assignee, setAssignee] = React.useState<string>(item.assignee ?? "__none");
@@ -535,23 +549,25 @@ function EditForm({
       onSubmit={(e) => {
         e.preventDefault();
         const patch: DraftPatch = {};
-        if (title.trim() && title.trim() !== item.title) patch.title = title.trim();
+        if (!isRealTaskOp && title.trim() && title.trim() !== item.title) patch.title = title.trim();
         const h = hours === "" ? null : Number(hours);
         if (h !== (item.estimateHours ?? null)) patch.estimateHours = h;
         const a = assignee === "__none" ? null : assignee;
         if (a !== (item.assignee ?? null)) patch.suggestedAssignee = a;
-        if (item.due !== undefined && (due || null) !== (item.due ?? null)) patch.due = due || null;
+        if ((due || null) !== (item.due ?? null)) patch.due = due || null;
         if (Object.keys(patch).length) onSubmit(patch);
         else onCancel();
       }}
       className="space-y-2.5"
     >
       <h4 className="font-semibold text-foreground text-xs">Sửa bản nháp {item.draftKey}</h4>
-      <div className="space-y-1">
-        <label className="text-[10px] font-medium text-muted-foreground">Tiêu đề</label>
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} className="text-xs h-8" required />
-      </div>
-      <div className="grid grid-cols-2 gap-2">
+      {!isRealTaskOp && (
+        <div className="space-y-1">
+          <label className="text-[10px] font-medium text-muted-foreground">Tiêu đề</label>
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} className="text-xs h-8" required />
+        </div>
+      )}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <div className="space-y-1">
           <label className="text-[10px] font-medium text-muted-foreground">Ước lượng (giờ)</label>
           <Input type="number" step="0.5" min={0} max={400} value={hours} onChange={(e) => setHours(e.target.value)} className="text-xs h-8 font-mono" />

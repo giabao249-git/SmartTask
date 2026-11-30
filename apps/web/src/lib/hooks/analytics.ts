@@ -1,8 +1,22 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type { BurndownView, CapacityTableView, DashboardView, EvidenceItemView, ExplainView, ForecastView, MemberProfileView, PendingReviewView, SkillMatrixView, SprintSummaryView, WeekLoadView, WorkloadView } from "@/lib/types";
+import type {
+  AssignmentImpactResult,
+  BurndownView,
+  CapacityTableView,
+  DashboardView,
+  EvidenceItemView,
+  ExplainView,
+  ForecastView,
+  MemberProfileView,
+  PendingReviewView,
+  SkillMatrixView,
+  SprintSummaryView,
+  WeekLoadView,
+  WorkloadView,
+} from "@/lib/types";
 
 /** Số liệu do backend tính (docs 04) — web chỉ hiển thị, không tính lại. */
 export function useDashboard(projectId: string) {
@@ -11,6 +25,18 @@ export function useDashboard(projectId: string) {
 
 export function useProjectWorkload(projectId: string, weeks = 4, from?: string) {
   return useQuery({ queryKey: ["projects", projectId, "workload", weeks, from ?? ""], queryFn: () => api.get<WorkloadView>(`/projects/${projectId}/workload`, { weeks, from }) });
+}
+
+export function useCheckAssignment(projectId: string) {
+  return useMutation({
+    mutationFn: (body: {
+      assigneeIds: string[];
+      taskId?: string;
+      estimateHours?: number;
+      difficulty?: number;
+      requiredSkills?: Array<{ skillId: string; minLevel?: number }>;
+    }) => api.post<AssignmentImpactResult>(`/projects/${projectId}/workload/check-assignment`, body),
+  });
 }
 
 export function useWorkloadDetails(userId: string | null, week?: string) {

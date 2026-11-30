@@ -28,8 +28,17 @@ export function TaskDetailPanel({ taskId, project, onClose }: TaskDetailPanelPro
   }, []);
 
   const router = useRouter();
-  const { width, isDragging, handlePointerDown, resetWidth } = useResizablePanel();
+  const { panelWidth, isDragging, handlePointerDown, resetWidth } = useResizablePanel();
   const q = useTask(taskId);
+
+  React.useEffect(() => {
+    if (!taskId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [taskId, onClose]);
 
   if (!mounted) return null;
 
@@ -42,18 +51,18 @@ export function TaskDetailPanel({ taskId, project, onClose }: TaskDetailPanelPro
           animate={{ x: 0, opacity: 1 }}
           exit={{ x: "100%", opacity: 0.8 }}
           transition={{ type: "spring", damping: 30, stiffness: 350 }}
-          style={{ width: `${width}px` }}
-          className="fixed top-14 bottom-0 right-0 z-40 flex flex-col border-l border-border/80 bg-card/98 shadow-2xl backdrop-blur-md overflow-hidden max-w-full"
+          style={{ width: panelWidth }}
+          className="fixed inset-y-0 right-0 z-50 md:top-14 md:z-40 flex flex-col border-l border-border/80 bg-card/98 shadow-2xl backdrop-blur-md overflow-hidden max-w-full overscroll-contain"
           aria-label="Bảng chi tiết công việc"
         >
-          {/* Thanh kéo co giãn (Resizable Splitter Handle) ở mép trái */}
+          {/* Thanh kéo co giãn (Resizable Splitter Handle) ở mép trái — chỉ bật trên màn >= md */}
           <div
             role="separator"
             aria-orientation="vertical"
             aria-label="Kéo để chỉnh độ rộng panel chi tiết"
             onPointerDown={handlePointerDown}
             onDoubleClick={resetWidth}
-            className="absolute -left-1.5 top-0 bottom-0 w-3 cursor-col-resize z-50 group flex items-center justify-center select-none"
+            className="hidden md:flex absolute -left-1.5 top-0 bottom-0 w-3 cursor-col-resize z-50 group items-center justify-center select-none"
             title="Kéo sang trái/phải để co giãn · Bấm đúp để đặt lại mặc định (520px)"
           >
             <div className="w-1 h-12 rounded-full bg-border/80 group-hover:bg-primary group-active:bg-primary transition-colors shadow-2xs" />

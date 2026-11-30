@@ -605,7 +605,7 @@ export class ProjectsService {
       await this.workload
         .snapshotWorkspace(project.workspaceId, memberIds)
         .catch(() => undefined); // không tính lại được thì vẫn trả số cũ, không làm hỏng Dashboard
-    const [workloadWeek, openAlerts] = await Promise.all([
+    const [workloadWeek, openAlerts, projectMape] = await Promise.all([
       this.prisma.workloadSnapshot.findMany({
         where: {
           workspaceId: project.workspaceId,
@@ -641,6 +641,13 @@ export class ProjectsService {
         },
         orderBy: { weekStart: 'desc' },
       }),
+      this.workload.projectMape(projectId).catch(() => ({
+        mape: null,
+        sampleSize: 0,
+        totalEstimatedHours: 0,
+        totalActualHours: 0,
+        byUser: {},
+      })),
     ]);
     const active = project.sprints[0];
     const last = active?.snapshots[0];
@@ -673,6 +680,12 @@ export class ProjectsService {
         ...a,
         weekStart: isoDate(toDate(a.weekStart)),
       })),
+      mape: {
+        value: projectMape.mape,
+        sampleSize: projectMape.sampleSize,
+        totalEstimatedHours: projectMape.totalEstimatedHours,
+        totalActualHours: projectMape.totalActualHours,
+      },
       burndownMini: active
         ? {
             sprintId: active.id,

@@ -17,7 +17,19 @@ import type { ProjectDetail, SkillView } from "@/lib/types";
  * `onChange` — nơi gọi tự quyết định gửi PUT kèm version hay gom vào body POST khi tạo.
  */
 
-export function AssigneePicker({ value, members, disabled, onChange }: { value: string[]; members: ProjectDetail["members"]; disabled: boolean; onChange: (ids: string[]) => void }) {
+export function AssigneePicker({
+  value,
+  members,
+  disabled,
+  onChange,
+  workloadByUser,
+}: {
+  value: string[];
+  members: ProjectDetail["members"];
+  disabled: boolean;
+  onChange: (ids: string[]) => void;
+  workloadByUser?: Record<string, { utilization: number; level: string; riskLabel?: string }>;
+}) {
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState<string[]>(value);
   React.useEffect(() => setDraft(value), [value]);
@@ -31,9 +43,9 @@ export function AssigneePicker({ value, members, disabled, onChange }: { value: 
       }}
     >
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" disabled={disabled} className="min-h-8 h-auto py-1 px-2.5 w-full justify-start gap-1.5 text-xs font-normal bg-background/80 hover:bg-background">
+        <Button variant="outline" size="sm" disabled={disabled} className="min-h-8 h-auto py-1 px-2.5 w-full min-w-0 overflow-hidden justify-start gap-1.5 text-xs font-normal bg-background/80 hover:bg-background">
           {selected.length === 0 ? (
-            <span className="text-muted-foreground">Chưa giao</span>
+            <span className="text-muted-foreground truncate">Chưa giao</span>
           ) : (
             <>
               <div className="flex -space-x-1.5 shrink-0">
@@ -41,20 +53,35 @@ export function AssigneePicker({ value, members, disabled, onChange }: { value: 
                   <UserAvatar key={m.id} name={m.shortName ?? m.fullName} avatar={m.avatarUrl ?? undefined} size="sm" showTooltip={false} className="ring-2 ring-background" />
                 ))}
               </div>
-              <span className="truncate">{selected.map((m) => m.shortName ?? m.fullName).join(", ")}</span>
+              <span className="truncate min-w-0">{selected.map((m) => m.shortName ?? m.fullName).join(", ")}</span>
             </>
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-64 p-2 space-y-1" align="start">
-        {members.map((m) => (
-          <label key={m.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-muted cursor-pointer text-xs">
-            <Checkbox checked={draft.includes(m.id)} onCheckedChange={(c) => setDraft((d) => (c ? [...d, m.id] : d.filter((x) => x !== m.id)))} />
-            <UserAvatar name={m.shortName ?? m.fullName} avatar={m.avatarUrl ?? undefined} size="sm" showTooltip={false} />
-            <span className="flex-1 truncate">{m.fullName}</span>
-            <span className="text-[10px] text-muted-foreground">{m.role}</span>
-          </label>
-        ))}
+      <PopoverContent className="w-72 p-2 space-y-1" align="start">
+        {members.map((m) => {
+          const wl = workloadByUser?.[m.id];
+          const pct = wl ? Math.round(wl.utilization * 100) : null;
+          const isOver = wl && (wl.level === "OVERLOAD" || wl.utilization >= 1.1 || wl.riskLabel === "BURNOUT_RISK");
+          const isFull = wl && !isOver && (wl.level === "FULL" || wl.utilization >= 0.9);
+          return (
+            <label key={m.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-muted cursor-pointer text-xs">
+              <Checkbox checked={draft.includes(m.id)} onCheckedChange={(c) => setDraft((d) => (c ? [...d, m.id] : d.filter((x) => x !== m.id)))} />
+              <UserAvatar name={m.shortName ?? m.fullName} avatar={m.avatarUrl ?? undefined} size="sm" showTooltip={false} />
+              <span className="flex-1 truncate">{m.fullName}</span>
+              {pct !== null ? (
+                <Badge
+                  variant={isOver ? "destructive" : isFull ? "warning" : "secondary"}
+                  className="text-[10px] px-1.5 py-0 tabular-nums shrink-0"
+                >
+                  {pct}%
+                </Badge>
+              ) : (
+                <span className="text-[10px] text-muted-foreground">{m.role}</span>
+              )}
+            </label>
+          );
+        })}
         <p className="text-[10px] text-muted-foreground px-1 pt-1">Đóng để lưu</p>
       </PopoverContent>
     </Popover>
@@ -76,8 +103,8 @@ function LabelPicker({ value, labels, disabled, onChange }: { value: string[]; l
       }}
     >
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" disabled={disabled} className="min-h-8 h-auto py-1 px-2.5 w-full justify-start gap-1 text-xs font-normal flex-wrap bg-background/80 hover:bg-background">
-          {selected.length === 0 ? <span className="text-muted-foreground">Không nhãn</span> : selected.map((l) => <Badge key={l.id} variant="secondary" className="text-[10px] px-1.5 py-0 font-normal">#{l.name}</Badge>)}
+        <Button variant="outline" size="sm" disabled={disabled} className="min-h-8 h-auto py-1 px-2.5 w-full min-w-0 overflow-hidden justify-start gap-1 text-xs font-normal flex-wrap bg-background/80 hover:bg-background">
+          {selected.length === 0 ? <span className="text-muted-foreground truncate">Không nhãn</span> : selected.map((l) => <Badge key={l.id} variant="secondary" className="text-[10px] px-1.5 py-0 font-normal max-w-full truncate">#{l.name}</Badge>)}
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-56 p-2 space-y-1" align="start">
@@ -114,8 +141,8 @@ function SkillPicker({ value, workspaceId, disabled, onChange }: { value: { skil
       }}
     >
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" disabled={disabled} className="min-h-8 h-auto py-1 px-2.5 w-full justify-start gap-1 text-xs font-normal flex-wrap bg-background/80 hover:bg-background">
-          {value.length === 0 ? <span className="text-muted-foreground">Không yêu cầu</span> : value.map((s) => <Badge key={s.skillId} variant="outline" className="text-[10px] px-1.5 py-0 font-normal bg-background">{byId.get(s.skillId)?.name ?? "…"} ≥ {s.minLevel}</Badge>)}
+        <Button variant="outline" size="sm" disabled={disabled} className="min-h-8 h-auto py-1 px-2.5 w-full min-w-0 overflow-hidden justify-start gap-1 text-xs font-normal flex-wrap bg-background/80 hover:bg-background">
+          {value.length === 0 ? <span className="text-muted-foreground truncate">Không yêu cầu</span> : value.map((s) => <Badge key={s.skillId} variant="outline" className="text-[10px] px-1.5 py-0 font-normal bg-background max-w-full truncate">{byId.get(s.skillId)?.name ?? "…"} ≥ {s.minLevel}</Badge>)}
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-72 p-2 space-y-1" align="start">

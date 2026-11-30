@@ -44,6 +44,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TaskCard, taskKeyOf } from "@/components/app/TaskCard";
+import { BurnoutAssignDialog } from "@/components/app/BurnoutAssignDialog";
 import { AssigneePicker, LabelPicker, SkillPicker } from "@/components/app/TaskFieldPickers";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useWorkDetail } from "@/features/work/work-detail-context";
@@ -53,11 +54,12 @@ import { ErrorState } from "@/components/app/ErrorState";
 import { api, describeError, isApiError } from "@/lib/api";
 
 import { useAuth } from "@/lib/auth";
+import { useCheckAssignment, useProjectWorkload } from "@/lib/hooks/analytics";
 import { useCurrentProject } from "@/lib/hooks/use-project";
 import { useWorkFilters } from "@/features/work/filters";
 import { useWorkSelection } from "@/features/work/selection";
 import { Checkbox } from "@/components/ui/checkbox";
-import type { BoardColumn, ProjectDetail, TaskListItem } from "@/lib/types";
+import type { AssignmentImpactResult, BoardColumn, ProjectDetail, ProposalView, TaskListItem } from "@/lib/types";
 import { TASK_TYPES, typeToHint, typeToLabel } from "@/lib/status";
 import { parseQuickTask, type QuickParseDicts, type QuickParseResult } from "@smarttask/shared";
 import { useSkills } from "@/lib/hooks/queries";
@@ -159,6 +161,28 @@ export function KanbanBoard() {
   const tasksQuery = useTasks(project.id, f.query);
   const move = useMoveTask(project.id);
   const mut = useTaskMutations(project.id);
+  const workload = useProjectWorkload(project.id, 1);
+  const checkAssignment = useCheckAssignment(project.id);
+  const workloadByUser = React.useMemo(() => {
+    const map: Record<string, { utilization: number; level: string; riskLabel?: string }> = {};
+    for (const u of workload.data?.users ?? []) {
+      const w0 = u.weeks[0];
+      if (w0) {
+        map[u.userId] = {
+          utilization: w0.utilization,
+          level: w0.level,
+          riskLabel: w0.riskLabel,
+        };
+      }
+    }
+    return map;
+  }, [workload.data]);
+  const [burnoutPrompt, setBurnoutPrompt] = React.useState<{
+    impact: AssignmentImpactResult;
+    taskLabel: string;
+    onProceed: () => void;
+    onReallocate: (userId: string, userName: string) => void;
+  } | null>(null);
   useBoardRealtime(project.id, {
     selfId: auth.user?.id,
     onTaskEvent: (ev, p) => {
@@ -188,6 +212,8 @@ export function KanbanBoard() {
       title: string;
       estimateHours?: number;
       priority?: string;
+      assigneeId?: string;
+      assigneeName?: string;
       selected: boolean;
     }>
   >([]);
@@ -228,6 +254,7 @@ export function KanbanBoard() {
             title: string;
             estimateHours?: number;
             priority?: string;
+            suggestedAssignee?: string;
           }>;
         };
       }>(`/projects/${project.id}/ai/decompose`, {
@@ -235,19 +262,40 @@ export function KanbanBoard() {
         sprintId: createSprintId || undefined,
       });
 
+      // Lấy codeMap từ proposal vừa tạo để giải mã uN → userId & tên hiển thị
+      let userMap: Record<string, string> = {};
+      if (res.proposalId) {
+        try {
+          const prop = await api.get<ProposalView>(`/ai/proposals/${res.proposalId}`);
+          userMap = prop.codeMap?.users ?? {};
+        } catch {
+          userMap = {};
+        }
+      }
+      const memberById = new Map(project.members.map((m) => [m.id, m]));
+
       if (res.action?.tasks && res.action.tasks.length > 0) {
         setWbsTasks(
-          res.action.tasks.map((t) => ({
-            draftKey: t.draftKey,
-            title: t.title,
-            estimateHours: t.estimateHours,
-            priority: t.priority,
-            selected: true,
-          }))
+          res.action.tasks.map((t) => {
+            const uid = t.suggestedAssignee ? userMap[t.suggestedAssignee] : undefined;
+            const mem = uid ? memberById.get(uid) : undefined;
+            return {
+              draftKey: t.draftKey,
+              title: t.title,
+              estimateHours: t.estimateHours,
+              priority: t.priority,
+              assigneeId: uid,
+              assigneeName: mem ? (mem.shortName ?? mem.fullName) : undefined,
+              selected: true,
+            };
+          })
         );
         toast.success(`AI đã phân rã thành ${res.action.tasks.length} công việc kỹ thuật!`);
       } else {
-        toast.info("AI chưa tìm thấy phương án phân rã phù hợp cho yêu cầu này.");
+        const msg = (res.action as { reply?: string; question?: string } | undefined)?.reply
+          || (res.action as { question?: string } | undefined)?.question
+          || "AI chưa tìm thấy phương án phân rã phù hợp cho yêu cầu này.";
+        toast.info(msg);
       }
     } catch (err) {
       toast.error(describeError(err).message);
@@ -269,6 +317,7 @@ export function KanbanBoard() {
           sprintId: createSprintId,
           estimateHours: item.estimateHours,
           priority: item.priority || "MEDIUM",
+          ...(item.assigneeId ? { assigneeIds: [item.assigneeId] } : {}),
         });
       }
       toast.success(`Đã tạo thành công ${selected.length} công việc WBS!`);
@@ -421,13 +470,14 @@ export function KanbanBoard() {
     [mut.update, project.key, tasksQuery],
   );
 
-  const quickAssign = React.useCallback(
+  const commitQuickAssign = React.useCallback(
     (task: TaskListItem, userIds: string[], what: string) => {
       const before = task.assignees.map((a) => a.id);
       mut.assignees.mutate(
         { id: task.id, version: task.version, userIds },
         {
-          onSuccess: (updated) =>
+          onSuccess: (updated) => {
+            void workload.refetch();
             toast.success(`${what} — ${taskKeyOf(project.key, task)}`, {
               action: {
                 label: "Hoàn tác",
@@ -435,12 +485,16 @@ export function KanbanBoard() {
                   mut.assignees.mutate(
                     { id: task.id, version: updated.version, userIds: before },
                     {
-                      onSuccess: () => toast.success("Đã hoàn tác"),
+                      onSuccess: () => {
+                        void workload.refetch();
+                        toast.success("Đã hoàn tác");
+                      },
                       onError: (e) => toast.error("Hoàn tác không được", { description: describeError(e).code }),
                     },
                   ),
               },
-            }),
+            });
+          },
           onError: (e) => {
             toast.error("Giao việc thất bại", { description: describeError(e).code });
             void tasksQuery.refetch();
@@ -448,7 +502,49 @@ export function KanbanBoard() {
         },
       );
     },
-    [mut.assignees, project.key, tasksQuery],
+    [mut.assignees, project.key, tasksQuery, workload],
+  );
+
+  const quickAssign = React.useCallback(
+    (task: TaskListItem, userIds: string[], what: string) => {
+      const prevIds = new Set(task.assignees.map((a) => a.id));
+      const addedIds = userIds.filter((id) => !prevIds.has(id));
+      if (!addedIds.length) {
+        commitQuickAssign(task, userIds, what);
+        return;
+      }
+      void checkAssignment
+        .mutateAsync({
+          assigneeIds: addedIds,
+          taskId: task.id,
+          estimateHours: task.estimateHours ?? undefined,
+          difficulty: task.difficulty,
+          requiredSkills: task.requiredSkills.map((s) => ({
+            skillId: s.id,
+            minLevel: s.minLevel,
+          })),
+        })
+        .then((impact) => {
+          if (impact.hasWarning) {
+            setBurnoutPrompt({
+              impact,
+              taskLabel: `${taskKeyOf(project.key, task)} · ${task.title}`,
+              onProceed: () => {
+                setBurnoutPrompt(null);
+                commitQuickAssign(task, userIds, what);
+              },
+              onReallocate: (uid, uname) => {
+                setBurnoutPrompt(null);
+                commitQuickAssign(task, [uid], `Đã tái phân bổ sang ${uname}`);
+              },
+            });
+          } else {
+            commitQuickAssign(task, userIds, what);
+          }
+        })
+        .catch(() => commitQuickAssign(task, userIds, what));
+    },
+    [checkAssignment, commitQuickAssign, project.key],
   );
 
   const [confirmDelete, setConfirmDelete] = React.useState<TaskListItem | null>(null);
@@ -952,31 +1048,68 @@ export function KanbanBoard() {
               const f = new FormData(e.currentTarget);
               const col = String(f.get("columnId") ?? "") || selectedColumnId;
               const desc = String(f.get("description") ?? "").trim();
-              mut.create.mutate(
-                {
-                  title: String(f.get("title") ?? "").trim(),
-                  description: desc || undefined,
-                  type: String(f.get("type") ?? "TASK"),
-                  priority: String(f.get("priority") ?? "MEDIUM"),
-                  difficulty: Number(f.get("difficulty")) || undefined,
-                  estimateHours: Number(f.get("estimateHours")) || undefined,
-                  startDate: String(f.get("startDate") ?? "") || undefined,
-                  dueDate: String(f.get("dueDate") ?? "") || undefined,
-                  columnId: col && col !== "__first" ? col : undefined,
-                  sprintId: createSprintId,
-                  assigneeIds: newAssignees,
-                  labelIds: newLabels,
-                  requiredSkills: newSkills,
-                },
-                {
-                  onSuccess: (t) => {
-                    setCreateOpen(false);
-                    resetCreateForm();
-                    toast.success(`Đã tạo ${taskKeyOf(project.key, t)}`);
+              const title = String(f.get("title") ?? "").trim();
+              const estimateHours = Number(f.get("estimateHours")) || undefined;
+              const difficulty = Number(f.get("difficulty")) || undefined;
+              const baseBody = {
+                title,
+                description: desc || undefined,
+                type: String(f.get("type") ?? "TASK"),
+                priority: String(f.get("priority") ?? "MEDIUM"),
+                difficulty,
+                estimateHours,
+                startDate: String(f.get("startDate") ?? "") || undefined,
+                dueDate: String(f.get("dueDate") ?? "") || undefined,
+                columnId: col && col !== "__first" ? col : undefined,
+                sprintId: createSprintId,
+                labelIds: newLabels,
+                requiredSkills: newSkills,
+              };
+              const submitCreate = (assigneeIds: string[]) =>
+                mut.create.mutate(
+                  { ...baseBody, assigneeIds },
+                  {
+                    onSuccess: (t) => {
+                      setCreateOpen(false);
+                      resetCreateForm();
+                      void workload.refetch();
+                      toast.success(`Đã tạo ${taskKeyOf(project.key, t)}`);
+                    },
+                    onError: (err) => toast.error(describeError(err).message, { description: describeError(err).code }),
                   },
-                  onError: (err) => toast.error(describeError(err).message, { description: describeError(err).code }),
-                },
-              );
+                );
+
+              if (newAssignees.length === 0) {
+                submitCreate([]);
+                return;
+              }
+              void checkAssignment
+                .mutateAsync({
+                  assigneeIds: newAssignees,
+                  estimateHours,
+                  difficulty,
+                  requiredSkills: newSkills,
+                })
+                .then((impact) => {
+                  if (impact.hasWarning) {
+                    setBurnoutPrompt({
+                      impact,
+                      taskLabel: title,
+                      onProceed: () => {
+                        setBurnoutPrompt(null);
+                        submitCreate(newAssignees);
+                      },
+                      onReallocate: (uid) => {
+                        setBurnoutPrompt(null);
+                        setNewAssignees([uid]);
+                        submitCreate([uid]);
+                      },
+                    });
+                  } else {
+                    submitCreate(newAssignees);
+                  }
+                })
+                .catch(() => submitCreate(newAssignees));
             }}
             className="space-y-4"
           >
@@ -1098,6 +1231,11 @@ export function KanbanBoard() {
                           }}
                           className="flex-1 bg-transparent border-0 p-0 text-xs font-medium focus:outline-none focus:ring-0 text-foreground"
                         />
+                        {item.assigneeName && (
+                          <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-normal shrink-0 max-w-[100px] truncate">
+                            {item.assigneeName}
+                          </Badge>
+                        )}
                         <div className="flex items-center gap-1 shrink-0">
                           <input
                             type="number"
@@ -1124,7 +1262,7 @@ export function KanbanBoard() {
               )}
 
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-medium text-foreground mb-1 block">Loại công việc</label>
                   <Select name="type" defaultValue="TASK">
@@ -1174,7 +1312,7 @@ export function KanbanBoard() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-medium text-foreground mb-1 block">Ước lượng (giờ)</label>
                   <Input name="estimateHours" type="number" step="0.5" min={0} placeholder="Ví dụ: 8" className="text-xs h-9" />
@@ -1185,7 +1323,7 @@ export function KanbanBoard() {
                 </div>
                 <div>
                   <label className="text-xs font-medium text-foreground mb-1 block">Người thực hiện</label>
-                  <AssigneePicker value={newAssignees} members={project.members} disabled={mut.create.isPending} onChange={setNewAssignees} />
+                  <AssigneePicker value={newAssignees} members={project.members} workloadByUser={workloadByUser} disabled={mut.create.isPending} onChange={setNewAssignees} />
                 </div>
               </div>
 
@@ -1207,7 +1345,7 @@ export function KanbanBoard() {
                   </Button>
                 </CollapsibleTrigger>
                 <CollapsibleContent className="pt-3 space-y-3">
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="text-xs font-medium text-foreground mb-1 block">Nhãn</label>
                       <LabelPicker value={newLabels} labels={project.labels} disabled={mut.create.isPending} onChange={setNewLabels} />
@@ -1240,7 +1378,7 @@ export function KanbanBoard() {
               </Collapsible>
             </div>
 
-            <div className="pt-3 border-t border-border/40 flex items-center justify-between w-full">
+            <div className="pt-3 border-t border-border/40 flex items-center justify-between gap-2 flex-wrap w-full">
               <Button
                 type="button"
                 variant="outline"
@@ -1283,6 +1421,22 @@ export function KanbanBoard() {
             </div>
           </form>
       </SideDetailPanel>
+
+      <BurnoutAssignDialog
+        open={!!burnoutPrompt}
+        onOpenChange={(o) => {
+          if (!o) setBurnoutPrompt(null);
+        }}
+        impact={burnoutPrompt?.impact ?? null}
+        taskLabel={burnoutPrompt?.taskLabel}
+        busy={mut.assignees.isPending || mut.create.isPending}
+        onReallocate={(cand) => {
+          burnoutPrompt?.onReallocate(cand.userId, cand.shortName ?? cand.fullName);
+        }}
+        onProceedAnyway={() => {
+          burnoutPrompt?.onProceed();
+        }}
+      />
     </div>
   );
 }

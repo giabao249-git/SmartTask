@@ -17,10 +17,17 @@ export function parseAction(raw: unknown): StructuredAction | null {
   return r.success ? r.data : null;
 }
 
+export interface ActionBatchMeta {
+  appliedKeys: string[];
+  skipped: string[];
+  summaries: string[];
+}
+
 interface ActionCardProps {
   action: StructuredAction;
   resolver: CodeResolver;
   validation?: ValidationResult | null;
+  batchMeta?: ActionBatchMeta | null;
   onSelectOption?: (code: string, label: string) => void;
   /** Cuộn panel bản nháp tới các mục này và nháy sáng */
   onShowDrafts?: (keys: string[]) => void;
@@ -28,7 +35,7 @@ interface ActionCardProps {
 }
 
 /** Thẻ dữ liệu trong bong bóng chat theo `action.type` (docs 05 §5) — chỉ đọc; tạo thật luôn ở rail. */
-export function ActionCard({ action, resolver, validation, onSelectOption, onShowDrafts, disabled }: ActionCardProps) {
+export function ActionCard({ action, resolver, validation, batchMeta, onSelectOption, onShowDrafts, disabled }: ActionCardProps) {
   switch (action.type) {
     case "ASK_CLARIFICATION":
       return (
@@ -163,41 +170,120 @@ export function ActionCard({ action, resolver, validation, onSelectOption, onSho
     }
     case "UPDATE_TASK_DRAFT":
     case "DISCARD_DRAFT":
+    case "BATCH_ACTIONS":
     case "ASSIGN_PROPOSAL":
-    case "REBALANCE_PROPOSAL":
+    case "REBALANCE_PROPOSAL": {
+      const items = summaryOf(action, resolver, batchMeta);
+      const showKeys =
+        batchMeta?.appliedKeys?.length
+          ? batchMeta.appliedKeys
+          : action.type === "UPDATE_TASK_DRAFT" && !action.targetTask
+            ? [
+                ...(action.targetDraftKey ? [action.targetDraftKey] : []),
+                ...(action.targetDraftKeys ?? []),
+                ...(action.updates?.flatMap((u) => u.targetDraftKeys ?? (u.draftKey ? [u.draftKey] : [])) ?? []),
+              ]
+            : [];
       return (
         <div className="mt-2 pt-2 border-t border-border/40 space-y-2">
           <div className="flex items-center gap-1.5 text-xs text-foreground flex-wrap">
             <Layers className="h-3.5 w-3.5 text-info" />
             <span className="font-medium">{ACTION_LABEL[action.type]}</span>
-            {summaryOf(action, resolver).map((s) => (
-              <Badge key={s} variant="secondary" className="text-[11px] font-normal px-1.5 py-0">
+            {items.slice(0, 8).map((s, idx) => (
+              <Badge key={`${s}-${idx}`} variant="secondary" className="text-[11px] font-normal px-1.5 py-0">
                 {s}
               </Badge>
             ))}
+            {items.length > 8 && (
+              <span className="text-[11px] text-muted-foreground">+{items.length - 8} mục</span>
+            )}
           </div>
+          {batchMeta?.skipped && batchMeta.skipped.length > 0 && (
+            <div className="rounded-md bg-warning/10 border border-warning/30 px-2 py-1.5 text-[11px] text-foreground space-y-0.5">
+              {batchMeta.skipped.map((s, i) => (
+                <p key={i} className="flex items-start gap-1">
+                  <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0 text-warning" />
+                  <span>{s}</span>
+                </p>
+              ))}
+            </div>
+          )}
           <ProposalFooter
             validation={validation}
-            keys={action.type === "UPDATE_TASK_DRAFT" && !action.targetTask ? [...(action.targetDraftKey ? [action.targetDraftKey] : []), ...(action.targetDraftKeys ?? [])] : []}
+            keys={[...new Set(showKeys)]}
             onShowDrafts={onShowDrafts}
           />
         </div>
       );
+    }
     default:
       return null;
   }
 }
 
-function summaryOf(a: StructuredAction, r: CodeResolver): string[] {
+function formatShortPatch(patch: Record<string, unknown> | undefined, r: CodeResolver): string {
+  if (!patch) return "";
+  const parts: string[] = [];
+  if (patch.suggestedAssignee !== undefined) {
+    parts.push(
+      patch.suggestedAssignee === null
+        ? "bỏ giao"
+        : `→ ${r.user(String(patch.suggestedAssignee))?.name ?? String(patch.suggestedAssignee)}`,
+    );
+  }
+  if (patch.estimateHours !== undefined) parts.push(`${String(patch.estimateHours)}h`);
+  if (patch.priority !== undefined) parts.push(String(patch.priority));
+  if (patch.status !== undefined) parts.push(`cột ${String(patch.status)}`);
+  if (patch.due !== undefined) parts.push(patch.due ? `hạn ${String(patch.due)}` : "bỏ hạn");
+  if (patch.sprint !== undefined) parts.push(patch.sprint ? (r.sprint(String(patch.sprint)) ?? String(patch.sprint)) : "Backlog");
+  return parts.join(", ");
+}
+
+function summaryOf(a: StructuredAction, r: CodeResolver, batchMeta?: ActionBatchMeta | null): string[] {
   switch (a.type) {
     case "DECOMPOSE_PROPOSAL":
       return a.tasks.map((t) => t.draftKey);
     case "CREATE_TASK_DRAFT":
       return a.drafts.map((t) => t.draftKey);
-    case "UPDATE_TASK_DRAFT":
-      return a.targetTask ? [r.task(a.targetTask)?.key ?? "việc thật"] : [...(a.targetDraftKey ? [a.targetDraftKey] : []), ...(a.targetDraftKeys ?? [])];
+    case "UPDATE_TASK_DRAFT": {
+      if (a.swapAssignees) {
+        const nameA = r.user(a.swapAssignees.userA)?.name ?? a.swapAssignees.userA;
+        const nameB = r.user(a.swapAssignees.userB)?.name ?? a.swapAssignees.userB;
+        return [`Hoán đổi ${nameA} ⇄ ${nameB}`];
+      }
+      if (a.updates?.length) {
+        return a.updates.map((u) => {
+          const targets = [
+            ...(u.targetDraftKey ? [u.targetDraftKey] : []),
+            ...(u.targetDraftKeys ?? []),
+            ...(u.targetTask ? [r.task(u.targetTask)?.key ?? u.targetTask] : []),
+            ...(u.targetTasks?.map((t) => r.task(t)?.key ?? t) ?? []),
+          ];
+          const pText = formatShortPatch(u.patch as Record<string, unknown>, r);
+          const label = targets.length ? targets.join(", ") : "lọc điều kiện";
+          return pText ? `${label}: ${pText}` : label;
+        });
+      }
+      const targets = [
+        ...(a.targetTask ? [r.task(a.targetTask)?.key ?? "việc thật"] : []),
+        ...(a.targetTasks?.map((t) => r.task(t)?.key ?? t) ?? []),
+        ...(a.targetDraftKey ? [a.targetDraftKey] : []),
+        ...(a.targetDraftKeys ?? []),
+      ];
+      const pText = formatShortPatch(a.patch as Record<string, unknown>, r);
+      if (!targets.length && batchMeta?.appliedKeys?.length) {
+        return pText
+          ? [`${batchMeta.appliedKeys.join(", ")}: ${pText}`]
+          : batchMeta.appliedKeys;
+      }
+      return targets.map((t) => (pText ? `${t}: ${pText}` : t));
+    }
     case "DISCARD_DRAFT":
       return a.all ? ["tất cả"] : a.targetDraftKeys;
+    case "BATCH_ACTIONS":
+      return batchMeta?.summaries?.length
+        ? batchMeta.summaries
+        : a.operations.map((o) => o.op);
     case "ASSIGN_PROPOSAL":
       return a.assignments.map((x) => `${r.task(x.task)?.key ?? x.task} → ${r.user(x.assignee)?.name ?? x.assignee}`);
     case "REBALANCE_PROPOSAL":

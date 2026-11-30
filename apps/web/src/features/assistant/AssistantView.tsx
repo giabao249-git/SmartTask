@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
+  AlertCircle,
   Archive,
   ArchiveRestore,
   ArrowDown,
@@ -20,11 +21,13 @@ import {
   PanelLeftClose,
   PanelRightClose,
   Pencil,
+  RotateCcw,
   Search,
   Send,
   Sparkles,
   SquarePen,
   Trash2,
+  X,
 } from "lucide-react";
 import { UserAvatar } from "@/components/app/UserAvatar";
 import type { DraftPatch, QueryResult, ValidationResult } from "@smarttask/shared";
@@ -172,7 +175,7 @@ export function AssistantView() {
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const itemRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
   const toggleHistory = React.useCallback(() => {
-    if (window.matchMedia("(min-width: 768px)").matches) {
+    if (window.matchMedia("(min-width: 1280px)").matches) {
       setHistoryOpen((v) => !v);
     } else {
       setHistorySheet((v) => !v);
@@ -201,8 +204,25 @@ export function AssistantView() {
   const tasksQuery = useTasks(project.id, {});
   // Chỉ tin trợ lý vừa trả về mới chạy hiệu ứng gõ; mở lại phiên cũ thì hiện ngay
   const [typingMessageId, setTypingMessageId] = React.useState<string | null>(null);
-  // Tin vừa gửi hiện ngay (lạc quan) trong lúc chờ AI, thay vì đợi lượt trả về mới thấy
-  const [pendingText, setPendingText] = React.useState<string | null>(null);
+  /**
+   * Hàng đợi tin nhắn lạc quan (Optimistic UI): hiển thị ngay 0ms khi người dùng bấm gửi
+   * (kể cả phiên mới chưa có tin nào). Nếu rớt mạng / lỗi server → làm mờ + hiện nút Thử lại,
+   * giữ nguyên clientId (clientMessageId) để tránh double-book khi retry.
+   */
+  const [optimisticMsgs, setOptimisticMsgs] = React.useState<
+    Array<{
+      clientId: string;
+      sessionId: string | null;
+      text: string;
+      selectedCode?: string;
+      status: "sending" | "failed";
+      errorCode?: string;
+      errorMessage?: string;
+      createdAt: string;
+    }>
+  >([]);
+  /** Khoá đồng bộ chống nhấn Enter/click đúp trong cùng 1 tick (anti double-book) */
+  const sendingClientIdRef = React.useRef<string | null>(null);
   // Lượt đang chạy trên server: tin cuối của phiên là của người dùng và mới gửi trong 5 phút
   const sessionMut = useSessionMutations(project.id);
   const turn = useChatTurn(project.id, project.workspaceId);
@@ -217,9 +237,14 @@ export function AssistantView() {
   );
   const messages = React.useMemo(() => detail.data?.messages ?? [], [detail.data]);
   const proposals = React.useMemo(() => detail.data?.proposals ?? [], [detail.data]);
+  const visibleOptimistic = React.useMemo(
+    () => optimisticMsgs.filter((m) => m.sessionId === activeSessionId),
+    [optimisticMsgs, activeSessionId],
+  );
+  const hasSendingOptimistic = visibleOptimistic.some((m) => m.status === "sending");
   const sprints = React.useMemo(() => (sprintsQuery.data ?? []).map((s) => ({ id: s.id, name: s.name })), [sprintsQuery.data]);
   const activeSprintId = project.activeSprint?.id;
-  const busy = turn.isPending || apply.isPending || reject.isPending || patchItem.isPending;
+  const busy = turn.isPending || hasSendingOptimistic || apply.isPending || reject.isPending || patchItem.isPending;
   // Sau khi F5 / quay lại màn: server vẫn đang chạy lượt nếu tin cuối là của người dùng
   React.useEffect(() => {
     const last = messages[messages.length - 1];
@@ -338,55 +363,131 @@ export function AssistantView() {
     }
   };
 
-  const send = (text: string, selectedCode?: string) => {
-    const t = text.trim();
-    if (!t || busy) return;
+  const dispatchTurn = (entry: {
+    clientId: string;
+    sessionId: string | null;
+    text: string;
+    selectedCode?: string;
+  }) => {
+    if (sendingClientIdRef.current) return;
+    sendingClientIdRef.current = entry.clientId;
     setTurnError(null);
-    setInput("");
-    setPendingText(t);
-    setSlashDismissed(false);
-    setSelectedSlashIndex(0);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
+    toBottom(true);
+
     turn.mutate(
-      { sessionId: activeSessionId ?? undefined, text: t, selectedCode, sprintId: activeSprintId },
+      {
+        sessionId: entry.sessionId ?? undefined,
+        text: entry.text,
+        selectedCode: entry.selectedCode,
+        sprintId: activeSprintId,
+        clientMessageId: entry.clientId,
+      },
       {
         onSuccess: (res) => {
-          setPendingText(null);
+          sendingClientIdRef.current = null;
+          setOptimisticMsgs((prev) => prev.filter((m) => m.clientId !== entry.clientId));
           setTypingMessageId(res.message.id);
           if (res.usage?.model) setLastModel(`${res.usage.provider} · ${res.usage.model}`);
           if (!activeSessionId) setActiveSessionId(res.sessionId);
           // Phiên tạo bằng nút "Phiên mới" chưa có tên → đặt theo tin đầu
-          if (!res.session.title) sessionMut.patch.mutate({ id: res.sessionId, title: t.slice(0, 80) });
+          if (!res.session.title) sessionMut.patch.mutate({ id: res.sessionId, title: entry.text.slice(0, 80) });
           const a = res.action;
           if (a.type === "CHAT_RESPONSE" && a.suggestApply) {
             setHighlightApply(true);
             setTimeout(() => setHighlightApply(false), 4000);
           }
-          if (a.type === "UPDATE_TASK_DRAFT" && !a.targetTask) {
-            const keys = [...(a.targetDraftKey ? [a.targetDraftKey] : []), ...(a.targetDraftKeys ?? [])];
-            setHighlightedKeys(new Set(keys));
-            setTimeout(() => itemRefs.current[keys[0]]?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
-            // Nhấp sáng 1 lần rồi tắt sau 1.2s
-            setTimeout(() => setHighlightedKeys(new Set()), 1200);
+          const appliedHighlightKeys = [
+            ...(res.batchMeta?.appliedKeys ?? []),
+            ...(a.type === "UPDATE_TASK_DRAFT" && !a.targetTask
+              ? [
+                  ...(a.targetDraftKey ? [a.targetDraftKey] : []),
+                  ...(a.targetDraftKeys ?? []),
+                  ...(a.updates?.flatMap((u) => u.targetDraftKeys ?? (u.draftKey ? [u.draftKey] : [])) ?? []),
+                ]
+              : []),
+          ];
+          const uniqueKeys = [...new Set(appliedHighlightKeys)];
+          if (uniqueKeys.length > 0) {
+            setHighlightedKeys(new Set(uniqueKeys));
+            setTimeout(() => itemRefs.current[uniqueKeys[0]]?.scrollIntoView({ behavior: "smooth", block: "center" }), 150);
+            setTimeout(() => setHighlightedKeys(new Set()), 1500);
           }
           if (res.validation && !res.validation.ok) {
             toast.warning(`Đề xuất có ${res.validation.errors.length} lỗi kiểm tra — xem trên thẻ`, { description: res.validation.errors[0]?.message });
           }
         },
         onError: (e) => {
+          sendingClientIdRef.current = null;
           const { code, message } = describeError(e);
-          setPendingText(null);
-          setInput(t);
+          const friendly =
+            code === "NETWORK_ERROR" || !code
+              ? "Sự cố kết nối mạng — kiểm tra mạng rồi bấm Thử lại"
+              : message || "Không thể kết nối tới máy chủ AI";
+          // Giữ tin nhắn người dùng ở trạng thái mờ + nút Thử lại thay vì xoá mất (tránh double-book khi retry)
+          setOptimisticMsgs((prev) =>
+            prev.map((m) =>
+              m.clientId === entry.clientId
+                ? { ...m, status: "failed", errorCode: code, errorMessage: friendly }
+                : m,
+            ),
+          );
           if (code === "AI_PROVIDER_UNAVAILABLE" || code === "AI_RESPONSE_INVALID" || code === "AI_PURPOSE_DISABLED") {
             setTurnError({ code, message });
             return;
           }
-          onServerError(e, "Không gửi được lượt chat");
+          onServerError(e, "Có sự cố khi gửi tin nhắn");
         },
       },
     );
+  };
+
+  const send = (text: string, selectedCode?: string) => {
+    const t = text.trim();
+    if (!t || busy || sendingClientIdRef.current) return;
+    const clientId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const entry = {
+      clientId,
+      sessionId: activeSessionId,
+      text: t,
+      selectedCode,
+      status: "sending" as const,
+      createdAt: new Date().toISOString(),
+    };
+    setInput("");
+    setSlashDismissed(false);
+    setSelectedSlashIndex(0);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
+    setOptimisticMsgs((prev) => [...prev, entry]);
+    dispatchTurn(entry);
+  };
+
+  const retryOptimistic = (clientId: string) => {
+    if (busy || sendingClientIdRef.current) return;
+    const target = optimisticMsgs.find((m) => m.clientId === clientId && m.status === "failed");
+    if (!target) return;
+    // Giữ nguyên clientId cũ khi retry để server trả idempotent nếu lượt trước thực chất đã ghi DB
+    setOptimisticMsgs((prev) =>
+      prev.map((m) =>
+        m.clientId === clientId
+          ? { ...m, status: "sending", errorCode: undefined, errorMessage: undefined }
+          : m,
+      ),
+    );
+    dispatchTurn({
+      clientId: target.clientId,
+      sessionId: target.sessionId,
+      text: target.text,
+      selectedCode: target.selectedCode,
+    });
+  };
+
+  const dismissOptimistic = (clientId: string) => {
+    setOptimisticMsgs((prev) => prev.filter((m) => m.clientId !== clientId));
   };
 
   const onApply = (proposal: ProposalView, draftKeys?: string[]) =>
@@ -430,6 +531,18 @@ export function AssistantView() {
     () => makeResolver(proposals[proposals.length - 1]?.codeMap, project.members, sprints, skills, taskRefs, project.key),
     [proposals, project.members, sprints, skills, taskRefs, project.key],
   );
+  const resolverByMessageId = React.useMemo(() => {
+    const map = new Map<string, ReturnType<typeof makeResolver>>();
+    for (const pr of proposals) {
+      if (pr.messageId && pr.codeMap) {
+        map.set(
+          pr.messageId,
+          makeResolver(pr.codeMap, project.members, sprints, skills, taskRefs, project.key),
+        );
+      }
+    }
+    return map;
+  }, [proposals, project.members, sprints, skills, taskRefs, project.key]);
 
   const handleStartRename = () => {
     if (activeSession) {
@@ -479,7 +592,7 @@ export function AssistantView() {
     />
   );
 
-  const rail = (
+  const renderRail = (hideHeader = false) => (
     <DraftRail
       projectId={project.id}
       proposals={proposals}
@@ -497,6 +610,7 @@ export function AssistantView() {
       highlightApply={highlightApply}
       highlightedKeys={highlightedKeys}
       itemRefs={itemRefs}
+      hideHeader={hideHeader}
     />
   );
 
@@ -506,28 +620,28 @@ export function AssistantView() {
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-5.5rem)] gap-3 w-full max-w-full overflow-x-hidden">
+    <div className="flex flex-col h-[calc(100dvh-5.5rem)] min-h-[480px] gap-3 w-full max-w-full overflow-x-hidden">
       {/* Top action/info bar */}
-      <div className="flex items-center justify-between gap-4 flex-wrap shrink-0">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
-            <Bot className="h-5 w-5 text-info" />
-            <h1 className="text-lg font-semibold tracking-tight">Trợ lý AI · {project.key}</h1>
-            <Badge variant="outline" className="text-[11px] px-1.5 py-0.5 font-mono gap-1 text-muted-foreground border-border/70">
-              <Sparkles className="h-2.5 w-2.5 text-info" />
-              <span>{lastModel ?? configuredModel ?? "model theo cấu hình"}</span>
+      <div className="flex items-start sm:items-center justify-between gap-2 sm:gap-4 flex-wrap shrink-0">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Bot className="h-5 w-5 text-info shrink-0" />
+            <h1 className="text-base sm:text-lg font-semibold tracking-tight">Trợ lý AI · {project.key}</h1>
+            <Badge variant="outline" className="text-[11px] px-1.5 py-0.5 font-mono gap-1 text-muted-foreground border-border/70 max-w-full">
+              <Sparkles className="h-2.5 w-2.5 text-info shrink-0" />
+              <span className="truncate max-w-[180px] sm:max-w-none">{lastModel ?? configuredModel ?? "model theo cấu hình"}</span>
             </Badge>
             <Badge variant={quota.data && quota.data.remaining <= 3 ? "warning" : "secondary"} className="text-[11px] px-1.5 py-0.5 font-mono">
               {quota.data ? `${quota.data.used}/${quota.data.limit}` : "7/20"} lượt hôm nay
             </Badge>
           </div>
-          <p className="text-[13px] text-foreground/80 font-normal">
+          <p className="text-xs sm:text-[13px] text-foreground/80 font-normal hidden sm:block">
             Hội thoại đa lượt · hệ thống tự giải tham chiếu và đồng bộ bản nháp bên phải · duyệt để tạo công việc thật.
           </p>
         </div>
 
         {/* Actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Button
             variant="outline"
             size="sm"
@@ -546,34 +660,34 @@ export function AssistantView() {
       </div>
 
       <div className="flex-1 min-h-0 flex gap-3 overflow-hidden w-full max-w-full">
-        {/* Thanh Lịch sử chat bung trực tiếp bên trái trên Desktop (như ChatGPT / Gemini, không phủ màn đen) */}
+        {/* Thanh Lịch sử chat bung trực tiếp bên trái trên Desktop rộng (>= 1280px); dưới 1280px mở bằng Sheet để không ép khung chat */}
         <aside
           aria-label="Lịch sử phiên chat"
           className={cn(
-            "hidden md:flex shrink-0 flex-col rounded-xl bg-card/85 overflow-hidden transition-all duration-200 ease-in-out",
+            "hidden xl:flex shrink-0 flex-col rounded-xl bg-card/85 overflow-hidden transition-all duration-200 ease-in-out",
             historyOpen
-              ? "w-[268px] xl:w-[284px] border border-border/80 shadow-xs opacity-100"
+              ? "w-[248px] 2xl:w-[276px] border border-border/80 shadow-xs opacity-100"
               : "w-0 border-0 opacity-0 pointer-events-none -mr-3",
           )}
         >
-          <div className="w-[268px] xl:w-[284px] h-full flex flex-col">{sidebar}</div>
+          <div className="w-[248px] 2xl:w-[276px] h-full flex flex-col">{sidebar}</div>
         </aside>
 
-        {/* Sheet Lịch sử phiên chat chỉ dùng trên màn hình hẹp (< 768px) */}
+        {/* Sheet Lịch sử phiên chat dùng trên màn hình < 1280px */}
         <Sheet open={historySheet} onOpenChange={setHistorySheet}>
-          <SheetContent side="left" className="w-[300px] p-0 flex flex-col md:hidden">
+          <SheetContent side="left" className="w-[min(300px,88dvw)] p-0 flex flex-col xl:hidden">
             <SheetHeader className="sr-only">
               <SheetTitle>Lịch sử phiên chat</SheetTitle>
               <SheetDescription>Danh sách các phiên chat trong dự án này</SheetDescription>
             </SheetHeader>
-            <div className="flex-1 overflow-hidden">{sidebar}</div>
+            <div className="flex-1 overflow-hidden pt-2">{sidebar}</div>
           </SheetContent>
         </Sheet>
 
         {/* Khung chat: Chiếm toàn bộ bề rộng còn lại */}
         <main className="flex-1 min-w-0 flex flex-col rounded-xl border border-border/80 bg-card/80 overflow-hidden shadow-xs">
           {/* Header khung chat */}
-          <div className="p-2.5 px-3 border-b border-border/60 bg-muted/20 flex items-center justify-between gap-3 shrink-0">
+          <div className="p-2 px-2.5 sm:p-2.5 sm:px-3 border-b border-border/60 bg-muted/20 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               {/* Nút bung/đóng thanh Lịch sử kiểu ChatGPT / Gemini */}
               <Button
@@ -582,12 +696,12 @@ export function AssistantView() {
                 onClick={toggleHistory}
                 className={cn(
                   "h-8 px-2 text-xs gap-1.5 shrink-0",
-                  historyOpen ? "md:hidden text-muted-foreground hover:text-foreground" : "text-foreground hover:bg-muted/80",
+                  historyOpen ? "xl:hidden text-muted-foreground hover:text-foreground" : "text-foreground hover:bg-muted/80",
                 )}
                 title={`${historyOpen ? "Ẩn" : "Mở"} thanh lịch sử chat (${mod}+H)`}
               >
                 <PanelLeft className="h-4 w-4 text-info" />
-                <span className="text-xs font-medium">Lịch sử</span>
+                <span className="text-xs font-medium hidden xs:inline sm:inline">Lịch sử</span>
                 <Badge variant="secondary" className="text-[11px] px-1.5 py-0.5 h-4.5 font-mono">
                   {sessions.length}
                 </Badge>
@@ -598,7 +712,7 @@ export function AssistantView() {
                   variant="ghost"
                   size="icon"
                   onClick={createNewSession}
-                  className="hidden md:inline-flex h-8 w-8 text-muted-foreground hover:text-foreground shrink-0"
+                  className="hidden xl:inline-flex h-8 w-8 text-muted-foreground hover:text-foreground shrink-0"
                   title="Tạo cuộc trò chuyện mới"
                 >
                   <SquarePen className="h-4 w-4" />
@@ -613,13 +727,13 @@ export function AssistantView() {
                       e.preventDefault();
                       handleSaveRename();
                     }}
-                    className="flex items-center gap-1 min-w-0"
+                    className="flex items-center gap-1 min-w-0 flex-1"
                   >
                     <Input
                       value={editTitleText}
                       onChange={(e) => setEditTitleText(e.target.value)}
                       onBlur={handleSaveRename}
-                      className="h-7 text-xs w-48 sm:w-64 bg-background"
+                      className="h-7 text-xs w-full max-w-[240px] sm:max-w-[320px] bg-background"
                       autoFocus
                     />
                   </form>
@@ -627,7 +741,7 @@ export function AssistantView() {
                   <button
                     type="button"
                     onClick={handleStartRename}
-                    className="group flex items-center gap-1.5 hover:bg-muted/60 px-2 py-1 rounded-md cursor-pointer text-left min-w-0 max-w-[240px] sm:max-w-[420px]"
+                    className="group flex items-center gap-1.5 hover:bg-muted/60 px-2 py-1 rounded-md cursor-pointer text-left min-w-0 max-w-full sm:max-w-[420px]"
                     title="Bấm để đổi tên cuộc trò chuyện"
                   >
                     <h3 className="text-xs font-semibold truncate text-foreground">
@@ -641,18 +755,18 @@ export function AssistantView() {
 
             {/* Thông tin sprint & nút đóng/mở Bản nháp + Phím tắt */}
             <div className="flex items-center gap-1.5 shrink-0">
-              <div className="text-xs text-muted-foreground hidden xl:block mr-1">
+              <div className="text-xs text-muted-foreground hidden 2xl:block mr-1">
                 {messages.length} tin · {project.activeSprint ? `sprint ${project.activeSprint.name}` : "chưa có sprint"}
               </div>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => setShortcutsOpen(true)}
-                className="h-7 px-2 text-xs gap-1.5 text-muted-foreground hover:text-foreground border-border/80 bg-background/50 shrink-0"
+                className="hidden sm:inline-flex h-7 px-2 text-xs gap-1.5 text-muted-foreground hover:text-foreground border-border/80 bg-background/50 shrink-0"
                 title="Bảng tra cứu phím tắt (?)"
               >
                 <Keyboard className="h-3.5 w-3.5 text-info" />
-                <span className="hidden sm:inline">Phím tắt</span>
+                <span className="hidden md:inline">Phím tắt</span>
                 <kbd className="text-[11px] bg-muted border px-1.5 py-0.5 rounded font-mono">?</kbd>
               </Button>
               <Button
@@ -677,7 +791,7 @@ export function AssistantView() {
           {/* Radix bọc nội dung trong display:table → bong bóng nở theo phần tử rộng nhất, tràn ngang ở 375px; ép về block */}
           <div className="relative flex-1 min-h-0 flex flex-col">
           <ScrollArea ref={scrollRootRef} className="flex-1 p-4 [&>[data-radix-scroll-area-viewport]>div]:!block">
-            {detail.isPending && activeSessionId ? (
+            {detail.isPending && activeSessionId && visibleOptimistic.length === 0 ? (
               <div className="space-y-4 w-full px-1 sm:px-2 py-2">
                 {[0, 1, 2].map((i) => (
                   <div
@@ -692,9 +806,9 @@ export function AssistantView() {
                   </div>
                 ))}
               </div>
-            ) : detail.isError ? (
+            ) : detail.isError && visibleOptimistic.length === 0 ? (
               <ErrorState code={describeError(detail.error).code} message={describeError(detail.error).message} onRetry={() => detail.refetch()} />
-            ) : messages.length === 0 ? (
+            ) : messages.length === 0 && visibleOptimistic.length === 0 ? (
               <div className="py-8 space-y-6 max-w-lg mx-auto text-center">
                 <EmptyState icon={Sparkles} title="Bắt đầu phiên làm việc với AI" description="Nhập yêu cầu phân rã, giao việc, cân bằng tải hoặc chọn câu mẫu:" />
 
@@ -732,7 +846,7 @@ export function AssistantView() {
                     m={m}
                     me={auth.user?.shortName ?? auth.user?.fullName ?? "Bạn"}
                     myAvatar={auth.user?.avatarUrl ?? undefined}
-                    resolver={resolver}
+                    resolver={resolverByMessageId.get(m.id) ?? resolver}
                     busy={busy}
                     typing={m.id === typingMessageId}
                     projectId={project.id}
@@ -742,28 +856,70 @@ export function AssistantView() {
                     onShowDrafts={showDrafts}
                   />
                 ))}
-                {turn.isPending && pendingText && (
-                  <div className="flex gap-3 max-w-[85%] ml-auto items-end flex-row-reverse text-xs">
-                    <UserAvatar
-                      name={auth.user?.shortName ?? auth.user?.fullName ?? "Bạn"}
-                      avatar={auth.user?.avatarUrl ?? undefined}
-                      size="default"
-                      className="shrink-0 mb-1 ring-1 ring-border/50 shadow-xs"
-                      showTooltip={false}
-                    />
-                    <div className="flex flex-col gap-1 items-end min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-1 flex-row-reverse">
-                        <span className="font-semibold text-foreground">{auth.user?.shortName ?? auth.user?.fullName ?? "Bạn"}</span>
-                        <span>·</span>
-                        <span>đang gửi…</span>
-                      </div>
-                      <div className="rounded-2xl rounded-tr-xs px-4 py-3 bg-primary/90 text-primary-foreground shadow-xs text-xs leading-relaxed break-words max-w-full">
-                        <p className="whitespace-pre-wrap">{pendingText}</p>
+                {visibleOptimistic.map((om) => {
+                  const isFailed = om.status === "failed";
+                  return (
+                    <div key={om.clientId} className="flex gap-3 max-w-[85%] ml-auto items-end flex-row-reverse text-xs">
+                      <UserAvatar
+                        name={auth.user?.shortName ?? auth.user?.fullName ?? "Bạn"}
+                        avatar={auth.user?.avatarUrl ?? undefined}
+                        size="default"
+                        className={cn("shrink-0 mb-1 ring-1 ring-border/50 shadow-xs", isFailed && "opacity-60")}
+                        showTooltip={false}
+                      />
+                      <div className="flex flex-col gap-1 items-end min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-1 flex-row-reverse">
+                          <span className="font-semibold text-foreground">{auth.user?.shortName ?? auth.user?.fullName ?? "Bạn"}</span>
+                          <span>·</span>
+                          <span className={cn(isFailed && "text-destructive font-medium")}>
+                            {isFailed ? "chưa gửi được" : "đang gửi…"}
+                          </span>
+                        </div>
+                        <div
+                          className={cn(
+                            "rounded-2xl rounded-tr-xs px-4 py-3 shadow-xs text-xs leading-relaxed break-words max-w-full transition-opacity",
+                            isFailed
+                              ? "bg-primary/50 text-primary-foreground/85 opacity-65 border border-destructive/50"
+                              : "bg-primary/90 text-primary-foreground",
+                          )}
+                        >
+                          <p className="whitespace-pre-wrap">{om.text}</p>
+                        </div>
+                        {isFailed && (
+                          <div className="flex items-center gap-2 flex-wrap justify-end px-1 text-[11px] text-destructive">
+                            <span className="flex items-center gap-1">
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                              <span>{om.errorMessage ?? "Có sự cố kết nối — vui lòng thử lại"}</span>
+                            </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => retryOptimistic(om.clientId)}
+                              className="h-6 px-2 text-[11px] gap-1 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <RotateCcw className="h-3 w-3" /> Thử lại
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              disabled={busy}
+                              onClick={() => dismissOptimistic(om.clientId)}
+                              className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                              title="Bỏ tin nhắn lỗi này"
+                              aria-label="Bỏ tin nhắn lỗi"
+                            >
+                              <X className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     </div>
-                  </div>
-                )}
-                {(turn.isPending || awaitingReply) && (
+                  );
+                })}
+                {(turn.isPending || hasSendingOptimistic || awaitingReply) && (
                   <div className="flex gap-3 max-w-[85%] mr-auto items-start flex-row text-xs">
                     <div className="h-8 w-8 rounded-full bg-info/10 text-info border border-info/25 flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
                       <Bot className="h-4 w-4 text-info" />
@@ -807,12 +963,12 @@ export function AssistantView() {
           <div className="p-3 border-t border-border/60 bg-background flex flex-col gap-1.5 shrink-0">
             {/* Gợi ý lệnh khi gõ / */}
             {showSlashSuggestions && filteredCommands.length > 0 && (
-              <div className="p-1 mb-1 rounded-lg border border-border/70 bg-popover shadow-md space-y-0.5 animate-in fade-in-50 slide-in-from-bottom-1 text-xs">
-                <div className="flex items-center justify-between px-2 py-1 text-xs text-muted-foreground border-b border-border/40 mb-1">
-                  <span className="font-semibold uppercase tracking-wider text-xs text-foreground/80">
+              <div className="p-1 mb-1 rounded-lg border border-border/70 bg-popover shadow-md space-y-0.5 animate-in fade-in-50 slide-in-from-bottom-1 text-xs max-h-56 overflow-y-auto overscroll-contain">
+                <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground border-b border-border/40 mb-1">
+                  <span className="font-semibold uppercase tracking-wider text-xs text-foreground/80 truncate">
                     Gợi ý lệnh AI (chọn để điền)
                   </span>
-                  <div className="flex items-center gap-1 font-mono text-[11px]">
+                  <div className="hidden sm:flex items-center gap-1 font-mono text-[11px] shrink-0">
                     <kbd className="px-1.5 py-0.5 bg-background rounded border border-border/80 font-semibold text-foreground">↑↓</kbd>
                     <span>chuyển</span>
                     <span className="opacity-40">·</span>
@@ -840,27 +996,27 @@ export function AssistantView() {
                         }
                       }}
                       className={cn(
-                        "w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-left text-xs cursor-pointer transition-colors group",
+                        "w-full flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 px-2.5 py-1.5 rounded-md text-left text-xs cursor-pointer transition-colors group",
                         isSelected
                           ? "bg-accent text-accent-foreground font-medium"
                           : "hover:bg-muted text-muted-foreground hover:text-foreground"
                       )}
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <Badge
                           variant={isSelected ? "default" : "outline"}
-                          className="font-mono text-[11px] px-1.5 py-0.5"
+                          className="font-mono text-[11px] px-1.5 py-0.5 shrink-0"
                         >
                           {c.cmd}
                         </Badge>
-                        <span className={cn("font-medium", isSelected ? "text-foreground" : "")}>{c.label}</span>
+                        <span className={cn("font-medium truncate", isSelected ? "text-foreground" : "")}>{c.label}</span>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-muted-foreground truncate max-w-[200px] sm:max-w-[260px]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[11px] sm:text-xs text-muted-foreground truncate max-w-full sm:max-w-[260px]">
                           {c.description}
                         </span>
                         {isSelected && (
-                          <kbd className="hidden sm:inline text-[11px] px-1.5 py-0.5 bg-background/80 rounded border border-border/80 font-mono text-foreground font-semibold">
+                          <kbd className="hidden sm:inline text-[11px] px-1.5 py-0.5 bg-background/80 rounded border border-border/80 font-mono text-foreground font-semibold shrink-0">
                             ↵ Chọn
                           </kbd>
                         )}
@@ -930,31 +1086,31 @@ export function AssistantView() {
               </Button>
             </div>
 
-            <div className="flex items-center justify-between text-xs text-muted-foreground px-1 pt-1">
-              <div className="flex items-center gap-2">
-                <span className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground px-1 pt-1">
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="flex items-center gap-1.5 whitespace-nowrap">
                   <kbd className="px-1.5 py-0.5 text-[11px] font-mono bg-muted/80 rounded border border-border/80 text-foreground font-semibold">↵</kbd>
                   <span className="text-xs">gửi</span>
                 </span>
-                <span className="opacity-40">·</span>
-                <span className="text-xs text-muted-foreground hidden sm:inline">
+                <span className="opacity-40 hidden md:inline">·</span>
+                <span className="text-xs text-muted-foreground hidden md:inline whitespace-nowrap">
                   gõ <span className="font-mono text-foreground font-semibold">/</span> lệnh AI
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => setShortcutsOpen(true)}
-                  className="h-6 px-2 text-xs gap-1.5 text-muted-foreground hover:text-foreground font-medium"
+                  className="h-6 px-2 text-xs gap-1.5 text-muted-foreground hover:text-foreground font-medium whitespace-nowrap"
                   title="Xem toàn bộ phím tắt (hoặc bấm ?)"
                 >
                   <Keyboard className="h-3.5 w-3.5 text-info" />
                   <span>Phím tắt</span>
                   <kbd className="text-[11px] bg-background border px-1 rounded font-mono">?</kbd>
                 </Button>
-                <span className="font-mono hidden md:inline text-xs text-muted-foreground/80">
+                <span className="font-mono hidden xl:inline text-xs text-muted-foreground/80 whitespace-nowrap">
                   {project.members.length} thành viên · {sprints.length} sprint
                 </span>
               </div>
@@ -968,21 +1124,21 @@ export function AssistantView() {
           className={cn(
             "hidden lg:flex shrink-0 flex-col rounded-xl bg-card/70 overflow-hidden transition-all duration-200 ease-in-out",
             railOpen
-              ? "w-[320px] xl:w-[360px] border border-border/80 shadow-xs opacity-100"
+              ? "w-[320px] xl:w-[348px] 2xl:w-[372px] border border-border/80 shadow-xs opacity-100"
               : "w-0 border-0 opacity-0 pointer-events-none -ml-3",
           )}
         >
-          <div className="w-[320px] xl:w-[360px] h-full flex flex-col">{rail}</div>
+          <div className="w-[320px] xl:w-[348px] 2xl:w-[372px] h-full flex flex-col">{renderRail(false)}</div>
         </aside>
 
         {/* Sheet Bản nháp trên màn hình < 1024px */}
         <Sheet open={railSheet} onOpenChange={setRailSheet}>
-          <SheetContent side="right" className="w-full sm:max-w-md p-0 flex flex-col">
-            <SheetHeader className="p-4 border-b border-border/60">
+          <SheetContent side="right" className="w-[min(28rem,95dvw)] p-0 flex flex-col">
+            <SheetHeader className="p-4 pr-10 border-b border-border/60 text-left">
               <SheetTitle className="text-sm">Bản nháp trong phiên ({openDrafts})</SheetTitle>
               <SheetDescription className="text-xs">Duyệt tại đây để tạo công việc thật.</SheetDescription>
             </SheetHeader>
-            <div className="flex-1 overflow-hidden">{rail}</div>
+            <div className="flex-1 min-h-0 overflow-hidden">{renderRail(true)}</div>
           </SheetContent>
         </Sheet>
       </div>
@@ -1171,6 +1327,7 @@ function MessageBubble({
               action={action}
               resolver={resolver}
               validation={(m.structuredData as { validation?: ValidationResult | null } | null)?.validation ?? undefined}
+              batchMeta={(m.structuredData as { batchMeta?: { appliedKeys: string[]; skipped: string[]; summaries: string[] } | null } | null)?.batchMeta ?? undefined}
               onSelectOption={onSelectOption}
               onShowDrafts={onShowDrafts}
               disabled={busy}
@@ -1282,14 +1439,14 @@ function SessionSidebar(p: SessionSidebarProps) {
   return (
     <div className="flex flex-col h-full bg-muted/15">
       {/* Header thanh bên kiểu ChatGPT / Gemini */}
-      <div className="p-2.5 border-b border-border/60 space-y-2 shrink-0">
+      <div className="p-2.5 pr-10 xl:pr-2.5 border-b border-border/60 space-y-2 shrink-0">
         <div className="flex items-center justify-between gap-1.5">
           {p.onCollapse && (
             <Button
               variant="ghost"
               size="icon"
               onClick={p.onCollapse}
-              className="hidden md:inline-flex h-8 w-8 text-muted-foreground hover:text-foreground shrink-0"
+              className="hidden xl:inline-flex h-8 w-8 text-muted-foreground hover:text-foreground shrink-0"
               title={`Đóng thanh lịch sử (${p.mod}+H)`}
               aria-label="Đóng thanh lịch sử"
             >

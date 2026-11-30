@@ -32,11 +32,13 @@ export interface RebalanceMove {
   fromUserId: string;
   fromUserName: string;
   fromUserAvatar: string | null;
+  fromBaseLoad?: number;
   fromCurrentLoad: number;
   fromNewLoad: number;
   toUserId: string;
   toUserName: string;
   toUserAvatar: string | null;
+  toBaseLoad?: number;
   toCurrentLoad: number;
   toNewLoad: number;
   reason: string;
@@ -150,7 +152,7 @@ export function RebalanceSidePanel({
 
   const selectedMoves = (data?.moves ?? []).filter((m) => selectedTaskIds.has(m.taskId));
 
-  // Tính toán tóm tắt mô phỏng (Before vs After) dựa trên các task đang được tick
+  // Tính toán tóm tắt mô phỏng (Before vs After) dựa trên tải gốc (baseLoad) và các task đang được tick
   const impactSummary = React.useMemo(() => {
     if (!data?.moves || selectedMoves.length === 0) return [];
 
@@ -168,12 +170,13 @@ export function RebalanceSidePanel({
 
     for (const move of selectedMoves) {
       if (!userMap.has(move.fromUserId)) {
+        const base = move.fromBaseLoad ?? move.fromCurrentLoad;
         userMap.set(move.fromUserId, {
           userId: move.fromUserId,
           userName: move.fromUserName,
           avatarUrl: move.fromUserAvatar,
-          before: move.fromCurrentLoad,
-          after: move.fromCurrentLoad,
+          before: base,
+          after: base,
           delta: 0,
         });
       }
@@ -183,12 +186,13 @@ export function RebalanceSidePanel({
       from.delta -= reduction;
 
       if (!userMap.has(move.toUserId)) {
+        const base = move.toBaseLoad ?? move.toCurrentLoad;
         userMap.set(move.toUserId, {
           userId: move.toUserId,
           userName: move.toUserName,
           avatarUrl: move.toUserAvatar,
-          before: move.toCurrentLoad,
-          after: move.toCurrentLoad,
+          before: base,
+          after: base,
           delta: 0,
         });
       }
@@ -202,21 +206,21 @@ export function RebalanceSidePanel({
   }, [data?.moves, selectedMoves]);
 
   return (
-    <Card className="border-indigo-200 dark:border-indigo-900/60 shadow-lg bg-card/95 backdrop-blur flex flex-col h-full sticky top-4">
+    <Card className="border-indigo-200 dark:border-indigo-900/60 shadow-lg bg-card/95 backdrop-blur flex flex-col lg:sticky lg:top-[4.5rem]">
       {/* Header */}
       <CardHeader className="p-4 pb-3 border-b border-border/60 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="h-7 w-7 rounded-lg bg-indigo-100 dark:bg-indigo-950/70 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="h-7 w-7 rounded-lg bg-indigo-100 dark:bg-indigo-950/70 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
               <Sparkles className="h-4 w-4" />
             </div>
-            <div>
-              <CardTitle className="text-sm font-semibold">
+            <div className="min-w-0">
+              <CardTitle className="text-sm font-semibold truncate">
                 Cân bằng tải AI
               </CardTitle>
             </div>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <Button
               variant="ghost"
               size="icon"
@@ -243,8 +247,8 @@ export function RebalanceSidePanel({
         </CardDescription>
 
         {data?.weeksSummary && data.weeksSummary.length > 0 && (
-          <div className="pt-1">
-            <div className="flex items-center gap-1 p-1 bg-muted/60 dark:bg-muted/40 rounded-lg border border-border/50">
+          <div className="pt-1 overflow-x-auto">
+            <div className="flex items-center gap-1 p-1 bg-muted/60 dark:bg-muted/40 rounded-lg border border-border/50 min-w-max sm:min-w-0">
               {data.weeksSummary.map((ws) => {
                 const activeWeek = selectedWeekIndex ?? data.weekIndex;
                 const isSelected = activeWeek === ws.weekIndex;
@@ -254,7 +258,7 @@ export function RebalanceSidePanel({
                     type="button"
                     onClick={() => setSelectedWeekIndex(ws.weekIndex)}
                     className={cn(
-                      "flex-1 flex items-center justify-center gap-1.5 py-1 px-1.5 rounded-md text-xs font-medium transition-all",
+                      "flex-1 flex items-center justify-center gap-1.5 py-1 px-1.5 rounded-md text-xs font-medium transition-all whitespace-nowrap",
                       isSelected
                         ? "bg-background text-foreground shadow-xs border border-border/60"
                         : "text-muted-foreground hover:text-foreground hover:bg-background/40"
@@ -275,7 +279,7 @@ export function RebalanceSidePanel({
       </CardHeader>
 
       {/* Body Content */}
-      <CardContent className="p-4 flex-1 overflow-y-auto space-y-4 max-h-[calc(100vh-280px)]">
+      <CardContent className="p-4 flex-1 overflow-y-auto overscroll-contain space-y-4 lg:max-h-[calc(100dvh-230px)]">
         {isPending ? (
           <div className="space-y-3 py-4">
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -363,11 +367,11 @@ export function RebalanceSidePanel({
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono text-[11px] font-semibold text-muted-foreground">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono text-[11px] font-semibold text-muted-foreground shrink-0">
                             {move.taskKey}
                           </span>
-                          <span className="font-medium text-foreground truncate max-w-[200px]" title={move.taskTitle}>
+                          <span className="font-medium text-foreground truncate flex-1 min-w-0" title={move.taskTitle}>
                             {move.taskTitle}
                           </span>
                         </div>
@@ -384,12 +388,12 @@ export function RebalanceSidePanel({
                     </div>
 
                     {/* From Person -> To Person */}
-                    <div className="flex items-center justify-between gap-1 p-2 rounded bg-background/80 border border-border/40 text-[11px]">
+                    <div className="flex items-center justify-between gap-1.5 p-2 rounded bg-background/80 border border-border/40 text-[11px]">
                       {/* From */}
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <UserAvatar name={move.fromUserName} avatar={move.fromUserAvatar ?? undefined} className="h-5 w-5 text-[10px]" />
-                        <div className="truncate">
-                          <p className="font-medium truncate max-w-[85px]" title={move.fromUserName}>
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <UserAvatar name={move.fromUserName} avatar={move.fromUserAvatar ?? undefined} className="h-5 w-5 text-[10px] shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium truncate" title={move.fromUserName}>
                             {move.fromUserName}
                           </p>
                           <p className="text-[10px] text-destructive font-semibold">
@@ -398,21 +402,21 @@ export function RebalanceSidePanel({
                         </div>
                       </div>
 
-                      <div className="flex flex-col items-center px-1 text-muted-foreground">
+                      <div className="flex flex-col items-center px-1 text-muted-foreground shrink-0">
                         <ArrowRight className="h-3.5 w-3.5 text-indigo-500" />
                       </div>
 
                       {/* To */}
-                      <div className="flex items-center gap-1.5 min-w-0 text-right justify-end">
-                        <div className="truncate">
-                          <p className="font-medium truncate max-w-[85px]" title={move.toUserName}>
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1 text-right justify-end">
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium truncate" title={move.toUserName}>
                             {move.toUserName}
                           </p>
                           <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
                             {Math.round(move.toCurrentLoad * 100)}%
                           </p>
                         </div>
-                        <UserAvatar name={move.toUserName} avatar={move.toUserAvatar ?? undefined} className="h-5 w-5 text-[10px]" />
+                        <UserAvatar name={move.toUserName} avatar={move.toUserAvatar ?? undefined} className="h-5 w-5 text-[10px] shrink-0" />
                       </div>
                     </div>
 
@@ -430,7 +434,7 @@ export function RebalanceSidePanel({
             {/* Khối mô phỏng phản ứng Trước vs Sau (Live Impact Simulation) */}
             {impactSummary.length > 0 && (
               <div className="p-3 rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/20 dark:bg-indigo-950/10 space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
                   <span className="font-semibold text-foreground flex items-center gap-1">
                     <Scale className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" /> Dự báo sau khi điều chuyển:
                   </span>
@@ -445,12 +449,12 @@ export function RebalanceSidePanel({
                     const isDecrease = item.delta < 0;
 
                     return (
-                      <div key={item.userId} className="flex items-center justify-between text-[11px] p-1.5 rounded bg-background/60">
-                        <div className="flex items-center gap-1.5 truncate max-w-[120px]">
-                          <UserAvatar name={item.userName} avatar={item.avatarUrl ?? undefined} className="h-4 w-4 text-[9px]" />
+                      <div key={item.userId} className="flex items-center justify-between gap-2 text-[11px] p-1.5 rounded bg-background/60">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <UserAvatar name={item.userName} avatar={item.avatarUrl ?? undefined} className="h-4 w-4 text-[9px] shrink-0" />
                           <span className="truncate font-medium">{item.userName}</span>
                         </div>
-                        <div className="flex items-center gap-1 text-[11px]">
+                        <div className="flex items-center gap-1 text-[11px] shrink-0 tabular-nums">
                           <span className={cn(beforePct > 100 ? "text-destructive font-semibold" : "text-muted-foreground")}>
                             {beforePct}%
                           </span>
@@ -474,7 +478,7 @@ export function RebalanceSidePanel({
 
       {/* Footer Hành động */}
       {data?.moves && data.moves.length > 0 && (
-        <div className="p-3 border-t border-border/60 bg-muted/10 flex items-center justify-between gap-2">
+        <div className="p-3 border-t border-border/60 bg-muted/10 flex flex-wrap items-center justify-between gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -487,7 +491,7 @@ export function RebalanceSidePanel({
             size="sm"
             disabled={selectedTaskIds.size === 0 || applyMutation.isPending}
             onClick={handleApply}
-            className="gap-1.5 text-xs h-8 bg-indigo-600 hover:bg-indigo-700 text-white font-medium"
+            className="gap-1.5 text-xs h-8 bg-indigo-600 hover:bg-indigo-700 text-white font-medium ml-auto"
           >
             {applyMutation.isPending ? (
               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
