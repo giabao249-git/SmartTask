@@ -107,7 +107,9 @@
 }
 
 html {
-  overflow-x: hidden;
+  overflow-x: clip;
+  scroll-padding-top: 3.5rem;
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -116,8 +118,15 @@ body {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   font-size: 0.875rem;
   line-height: 1.5;
-  overflow-x: hidden;
+  overflow-x: clip;
   min-height: 100vh;
+}
+
+@supports (scrollbar-gutter: stable) {
+  body[data-scroll-locked] {
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+  }
 }
 
 /* Kết quả của Trợ lý AI hiện dần từ trên xuống, mờ → rõ (kiểu Gemini). Tắt khi người dùng chọn giảm chuyển động. */

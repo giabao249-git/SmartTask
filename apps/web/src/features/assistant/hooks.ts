@@ -78,19 +78,33 @@ export function useProposalCache() {
 export function useChatTurn(projectId: string, wsId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { sessionId?: string; text: string; selectedCode?: string; sprintId?: string }) =>
-      api.post<ChatTurnResponse>("/ai/chat", { projectId, ...body }),
+    mutationFn: (body: {
+      sessionId?: string;
+      text: string;
+      selectedCode?: string;
+      sprintId?: string;
+      clientMessageId?: string;
+    }) => api.post<ChatTurnResponse>("/ai/chat", { projectId, ...body }),
     onSuccess: (res, vars) => {
-      // Thêm tin người + tin trợ lý, THAY toàn bộ proposals của phiên bằng mảng server trả (UI không merge)
-      qc.setQueryData<SessionDetail>(aiKeys.session(res.sessionId), (cur) => ({
-        session: res.session,
-        messages: [
-          ...(cur?.messages ?? []),
-          { id: res.userMessageId, role: "USER", text: vars.text, structuredData: null, createdAt: res.message.createdAt },
-          { id: res.message.id, role: "ASSISTANT", text: res.message.text, structuredData: res.action, createdAt: res.message.createdAt },
-        ],
-        proposals: res.proposals,
-      }));
+      // Thêm tin người + tin trợ lý (khử trùng theo id để tránh double-book khi socket/refetch về cùng lúc)
+      qc.setQueryData<SessionDetail>(aiKeys.session(res.sessionId), (cur) => {
+        const existing = cur?.messages ?? [];
+        const seen = new Set(existing.map((m) => m.id));
+        const assistantStructured = {
+          ...res.action,
+          ...(res.validation ? { validation: res.validation } : {}),
+          ...(res.batchMeta ? { batchMeta: res.batchMeta } : {}),
+        };
+        const appended = [
+          { id: res.userMessageId, role: "USER" as const, text: vars.text, structuredData: null, createdAt: res.message.createdAt },
+          { id: res.message.id, role: "ASSISTANT" as const, text: res.message.text, structuredData: assistantStructured, createdAt: res.message.createdAt },
+        ].filter((m) => !seen.has(m.id));
+        return {
+          session: res.session,
+          messages: [...existing, ...appended],
+          proposals: res.proposals,
+        };
+      });
       void qc.invalidateQueries({ queryKey: ["ai", "sessions", projectId] });
       void qc.invalidateQueries({ queryKey: aiKeys.quota(wsId) });
     },
@@ -106,6 +120,9 @@ export function useApplyProposal(sessionId: string | null) {
     onSuccess: (res) => {
       if (sessionId) setProposal(sessionId, res.proposal);
       void qc.invalidateQueries({ queryKey: ["projects", res.proposal.projectId, "tasks"] });
+      void qc.invalidateQueries({ queryKey: ["projects", res.proposal.projectId, "workload"] });
+      void qc.invalidateQueries({ queryKey: ["projects", res.proposal.projectId, "dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["sprints"] });
       void qc.invalidateQueries({ queryKey: ["ai", "sessions", res.proposal.projectId] });
     },
   });

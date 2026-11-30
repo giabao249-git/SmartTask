@@ -35,14 +35,27 @@ describe('toGeminiSchema — dữ liệu quyết định sinh trước reply', (
   it('propertyOrdering: sprint/targetDraftKeys/patch sinh trước reply, reply không đứng cuối', () => {
     const g = toGeminiSchema(RESPONSE_SCHEMAS.CHAT);
     const order = g.propertyOrdering as string[];
-    expect(order.slice(0, 6)).toEqual([
+    const replyIdx = order.indexOf('reply');
+    expect(replyIdx).toBeGreaterThan(0);
+    for (const key of [
       'type',
       'sprint',
       'targetDraftKeys',
       'targetTask',
+      'targetTasks',
+      'where',
       'patch',
-      'reply',
-    ]);
+      'updates',
+      'swapAssignees',
+      'operations',
+      'tasks',
+      'drafts',
+      'assignments',
+      'moves',
+    ]) {
+      expect(order.indexOf(key)).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf(key)).toBeLessThan(replyIdx);
+    }
     expect(order.at(-1)).not.toBe('reply');
     expect(
       (g.properties as Record<string, { description?: string }>).patch

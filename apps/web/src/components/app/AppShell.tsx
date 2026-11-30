@@ -101,6 +101,8 @@ export function AppShell({ children }: AppShellProps) {
 
   // Zen / Arc Sidebar State
   const [isPinned, setIsPinned] = React.useState(false);
+  const [isDesktopLg, setIsDesktopLg] = React.useState(true);
+  const [isDesktopXl, setIsDesktopXl] = React.useState(true);
   const [isHovered, setIsHovered] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const enterTimerRef = React.useRef<NodeJS.Timeout | null>(null);
@@ -121,16 +123,29 @@ export function AppShell({ children }: AppShellProps) {
   const [bellOpen, setBellOpen] = React.useState(false);
   const auth = useAuth();
 
-  // Read pinned state from localStorage on client, default to pinned on desktop
+  // Read pinned state from localStorage on client, default to pinned on desktop (>= 1024px)
   React.useEffect(() => {
+    const mqLg = window.matchMedia("(min-width: 1024px)");
+    const mqXl = window.matchMedia("(min-width: 1280px)");
+    const syncBp = () => {
+      setIsDesktopLg(mqLg.matches);
+      setIsDesktopXl(mqXl.matches);
+    };
+    syncBp();
+    mqLg.addEventListener("change", syncBp);
+    mqXl.addEventListener("change", syncBp);
     try {
       const saved = localStorage.getItem("st.sidebar.pinned");
       if (saved === null) {
-        setIsPinned(window.innerWidth >= 1024);
+        setIsPinned(mqLg.matches);
       } else {
         setIsPinned(saved === "true");
       }
     } catch {}
+    return () => {
+      mqLg.removeEventListener("change", syncBp);
+      mqXl.removeEventListener("change", syncBp);
+    };
   }, []);
 
   const togglePin = React.useCallback(() => {
@@ -343,7 +358,8 @@ export function AppShell({ children }: AppShellProps) {
     [unreadCount, currentUser?.isSuperAdmin, isWorkspaceAdmin]
   );
 
-  const isExpanded = isPinned || isHovered;
+  const effectivePinned = isPinned && (isAssistantPage ? isDesktopXl : isDesktopLg);
+  const isExpanded = effectivePinned || isHovered;
 
   const renderNavList = (expanded: boolean, onNavigate?: () => void) => (
     <TooltipProvider delayDuration={150}>
@@ -500,7 +516,7 @@ export function AppShell({ children }: AppShellProps) {
     <div
       className={cn(
         "flex min-h-screen w-full bg-background text-foreground transition-[padding] duration-200 ease-in-out",
-        isPinned ? "md:pl-[272px]" : "md:pl-14"
+        effectivePinned ? "md:pl-14 lg:pl-[272px]" : "md:pl-14"
       )}
     >
       {/* Bảng lệnh Ctrl/Super + K */}
@@ -626,7 +642,7 @@ export function AppShell({ children }: AppShellProps) {
         onBlur={handleBlur}
         className={cn(
           "fixed top-0 bottom-0 left-0 z-50 hidden md:flex flex-col border-r border-border bg-card/95 backdrop-blur-md transition-all duration-200 ease-in-out",
-          isPinned ? "w-[272px] shadow-none" : isHovered ? "w-[272px] shadow-2xl" : "w-14 shadow-none"
+          effectivePinned ? "w-[272px] shadow-none" : isHovered ? "w-[272px] shadow-2xl" : "w-14 shadow-none"
         )}
       >
         {/* Workspace Brand / Header */}
@@ -657,13 +673,13 @@ export function AppShell({ children }: AppShellProps) {
               size="icon"
               onClick={togglePin}
               className={cn(
-                "h-7 w-7 text-muted-foreground hover:text-foreground shrink-0 ml-1.5",
-                isPinned && "text-primary hover:text-primary"
+                "hidden lg:inline-flex h-7 w-7 text-muted-foreground hover:text-foreground shrink-0 ml-1.5",
+                effectivePinned && "text-primary hover:text-primary"
               )}
-              aria-label={isPinned ? `Bỏ ghim sidebar (${mod}+B)` : `Ghim sidebar (${mod}+B)`}
-              title={isPinned ? `Bỏ ghim sidebar (${mod}+B)` : `Ghim sidebar (${mod}+B)`}
+              aria-label={effectivePinned ? `Bỏ ghim sidebar (${mod}+B)` : `Ghim sidebar (${mod}+B)`}
+              title={effectivePinned ? `Bỏ ghim sidebar (${mod}+B)` : `Ghim sidebar (${mod}+B)`}
             >
-              <Pin className={cn("h-4 w-4 transition-transform", isPinned ? "rotate-45 fill-current text-primary" : "rotate-0")} />
+              <Pin className={cn("h-4 w-4 transition-transform", effectivePinned ? "rotate-45 fill-current text-primary" : "rotate-0")} />
             </Button>
           </div>
         </div>
@@ -760,11 +776,11 @@ export function AppShell({ children }: AppShellProps) {
 
       {/* Mobile Drawer Sidebar (< 768px) */}
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-        <SheetContent side="left" className="w-[280px] p-0 flex flex-col">
-          <SheetHeader className="h-14 px-3 border-b border-border/60 flex flex-row items-center justify-between space-y-0">
-            <div className="flex items-center gap-2 overflow-hidden">
+        <SheetContent side="left" className="w-[min(280px,85dvw)] p-0 flex flex-col">
+          <SheetHeader className="h-14 px-3 pr-10 border-b border-border/60 flex flex-row items-center justify-between space-y-0">
+            <div className="flex items-center gap-2 min-w-0 overflow-hidden">
               <BrandIcon size={32} />
-              <div className="flex flex-col truncate">
+              <div className="flex flex-col min-w-0 truncate">
                 <SheetTitle className="font-bold text-sm tracking-tight text-foreground truncate text-left">
                   {workspace?.name ?? "SmartTask"}
                 </SheetTitle>
@@ -821,9 +837,9 @@ export function AppShell({ children }: AppShellProps) {
       {/* Main Content Area */}
       <div className="flex flex-1 flex-col min-w-0 min-h-screen">
         {/* Top Navbar — Fixed/Sticky at top with backdrop blur */}
-        <header className="sticky top-0 z-30 flex h-14 w-full shrink-0 items-center justify-between gap-4 border-b border-border bg-background/95 px-4 sm:px-6 backdrop-blur-md supports-[backdrop-filter]:bg-background/80 shadow-xs">
+        <header className="sticky top-0 z-30 flex h-14 w-full shrink-0 items-center justify-between gap-2 sm:gap-4 border-b border-border bg-background/95 px-2.5 sm:px-6 backdrop-blur-md supports-[backdrop-filter]:bg-background/80 shadow-xs">
           {/* Left: Hamburger (mobile) + Workspace Switcher + Project Breadcrumb */}
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
             <Button
               variant="ghost"
               size="icon"
@@ -835,7 +851,7 @@ export function AppShell({ children }: AppShellProps) {
             </Button>
 
             {/* Workspace Switcher */}
-            <WorkspaceSwitcher />
+            <WorkspaceSwitcher className="hidden xs:inline-flex sm:inline-flex" />
 
             <span className="text-border text-sm font-light select-none hidden sm:inline">/</span>
 
@@ -843,19 +859,19 @@ export function AppShell({ children }: AppShellProps) {
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground min-w-0 truncate">
               <Link
                 href={projectBase ? `${projectBase}/dashboard` : "/workspaces"}
-                className="font-semibold text-foreground/90 hover:text-foreground flex items-center gap-1.5 hover:underline truncate"
+                className="font-semibold text-foreground/90 hover:text-foreground flex items-center gap-1.5 hover:underline min-w-0 truncate"
               >
                 <FolderKanban className="h-3.5 w-3.5 text-primary shrink-0" />
-                <span className="truncate max-w-[100px] sm:max-w-[160px] md:max-w-[200px]">
+                <span className="truncate max-w-[110px] sm:max-w-[160px] md:max-w-[200px]">
                   {projectCtx ? projectCtx.name : "Dự án"}
                 </span>
               </Link>
               {projectCtx && (
                 <>
-                  <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground/60 hidden sm:inline" />
+                  <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground/60 hidden md:inline" />
                   {/* Huy hiệu sprint dẫn tới trang Dashboard (mặc định mở sprint đang chạy) */}
-                  <Link href={`${projectBase}/dashboard`} className="hidden sm:inline-flex" aria-label="Mở báo cáo Sprint trên Dashboard">
-                    <Badge variant="outline" className="text-xs font-normal text-muted-foreground bg-muted/40 border-border/70 hover:bg-muted hover:text-foreground transition-colors truncate max-w-[140px] sm:max-w-none">
+                  <Link href={`${projectBase}/dashboard`} className="hidden md:inline-flex" aria-label="Mở báo cáo Sprint trên Dashboard">
+                    <Badge variant="outline" className="text-xs font-normal text-muted-foreground bg-muted/40 border-border/70 hover:bg-muted hover:text-foreground transition-colors truncate max-w-[140px] lg:max-w-none">
                       {projectCtx.activeSprint
                         ? projectCtx.activeSprint.name
                         : "Chưa có sprint"}
@@ -867,22 +883,27 @@ export function AppShell({ children }: AppShellProps) {
           </div>
 
           {/* Right: Search, Notifications, Theme Toggle, User Presence */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             {/* Live Presence Bar */}
-            {projectCtx?.id && <ProjectPresenceBar projectId={projectCtx.id} />}
+            {projectCtx?.id && (
+              <div className="hidden xl:flex">
+                <ProjectPresenceBar projectId={projectCtx.id} />
+              </div>
+            )}
 
             {/* Nút mở nhanh bảng lệnh */}
             <Button
               variant="outline"
               size="sm"
               onClick={() => setCommandOpen(true)}
-              className="h-8 w-32 sm:w-44 md:w-56 justify-between px-2.5 text-xs text-muted-foreground border-border/80 bg-muted/30"
+              aria-label={`Tìm kiếm nhanh (${mod}+K)`}
+              className="h-8 w-8 sm:w-36 lg:w-44 xl:w-56 justify-center sm:justify-between px-0 sm:px-2.5 text-xs text-muted-foreground border-border/80 bg-muted/30"
             >
               <span className="flex items-center gap-1.5">
                 <Search className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Tìm kiếm...</span>
               </span>
-              <kbd className="text-[11px] font-mono bg-background border px-1.5 py-0.5 rounded">{mod}+K</kbd>
+              <kbd className="hidden sm:inline-block text-[11px] font-mono bg-background border px-1.5 py-0.5 rounded">{mod}+K</kbd>
             </Button>
 
             {/* Notification Bell with Popover */}
@@ -903,18 +924,9 @@ export function AppShell({ children }: AppShellProps) {
                   )}
                 </Button>
               </PopoverTrigger>
-              <PopoverContent className="w-96 p-0" align="end">
+              <PopoverContent className="w-[min(24rem,calc(100dvw-1rem))] p-0 overflow-hidden" align="end">
                 {/* Thông báo thật (GET /notifications) — cùng panel với trang Cài đặt, link đã đổi sang route có thật */}
                 <NotificationsPanel compact onNavigate={() => setBellOpen(false)} />
-                <div className="p-2 border-t border-border/60 text-center bg-muted/20">
-                  <Link
-                    href="/settings?tab=notifications"
-                    onClick={() => setBellOpen(false)}
-                    className="text-[11px] text-primary hover:underline font-medium"
-                  >
-                    Xem tất cả trong Cài đặt thông báo →
-                  </Link>
-                </div>
               </PopoverContent>
             </Popover>
 
@@ -923,7 +935,7 @@ export function AppShell({ children }: AppShellProps) {
               variant="ghost"
               size="icon"
               onClick={() => setShortcutsOpen(true)}
-              className="h-8 w-8 text-muted-foreground hover:text-foreground"
+              className="hidden sm:inline-flex h-8 w-8 text-muted-foreground hover:text-foreground"
               aria-label="Bảng phím tắt (?)"
               title="Bảng phím tắt (?)"
             >
@@ -979,7 +991,7 @@ export function AppShell({ children }: AppShellProps) {
         <PlatformBanner />
 
         {/* Page Content Container: max-w-screen-2xl p-6 */}
-        <main className={cn("flex-1 w-full max-w-screen-2xl mx-auto p-4 sm:p-6 space-y-6", isAssistantPage && "space-y-0")}>
+        <main className={cn("flex-1 min-w-0 w-full max-w-screen-2xl mx-auto p-4 sm:p-6 space-y-6", isAssistantPage && "space-y-0")}>
           {children}
         </main>
       </div>

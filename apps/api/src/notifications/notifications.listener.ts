@@ -133,14 +133,22 @@ export class NotificationsListener {
         link: '/me/workload',
         data: { alertId: p.alertId, kind: p.kind, weekStart: p.weekStart },
       });
+      const pmLink = p.projectIds[0]
+        ? `/projects/${p.projectIds[0]}/people?tab=workload&rebalance=1`
+        : `/workload?user=${p.userId}`;
       await this.notifications.notify({
         userIds: pms.map((m) => m.userId),
         excludeUserId: p.userId,
         type: NotificationType.WORKLOAD_ALERT,
         title: `${user?.fullName ?? 'Thành viên'} đang ${label} tuần ${p.weekStart} (${pct}%)`,
-        body: `Điểm nguy cơ ${p.riskScore}/100.`,
-        link: `/workload?user=${p.userId}`,
-        data: { alertId: p.alertId, kind: p.kind, userId: p.userId },
+        body: `Điểm nguy cơ ${p.riskScore}/100. Bấm để xem đề xuất tái phân bổ.`,
+        link: pmLink,
+        data: {
+          alertId: p.alertId,
+          kind: p.kind,
+          userId: p.userId,
+          projectId: p.projectIds[0] ?? null,
+        },
       });
     } catch (e) {
       this.warn('workload.alert', e);

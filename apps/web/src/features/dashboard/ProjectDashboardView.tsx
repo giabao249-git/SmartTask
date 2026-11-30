@@ -140,13 +140,13 @@ export function ProjectDashboardView() {
 
       {/* Thanh chuyển đổi phạm vi báo cáo dạng Dropdown tinh gọn */}
       <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-border/80 bg-card/80 shadow-2xs flex-wrap">
-        <div className="flex items-center gap-2.5 flex-wrap flex-1 min-w-[280px]">
+        <div className="flex items-center gap-2.5 flex-wrap flex-1 min-w-0">
           <span className="text-xs font-semibold text-foreground flex items-center gap-1.5 shrink-0">
             <FolderKanban className="h-4 w-4 text-primary" />
             Phạm vi báo cáo:
           </span>
           <Select value={isAllProject ? "__all" : (selectedSprint?.id ?? "__all")} onValueChange={(val) => selectScope(val)}>
-            <SelectTrigger className="h-8 w-[250px] text-xs bg-background font-medium">
+            <SelectTrigger className="h-8 w-full sm:w-[250px] max-w-full text-xs bg-background font-medium">
               <SelectValue placeholder="Chọn sprint..." />
             </SelectTrigger>
             <SelectContent>
@@ -162,7 +162,7 @@ export function ProjectDashboardView() {
           </Select>
 
           {selectedSprint && !isAllProject ? (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono flex-wrap">
               <span>{fmtDay(selectedSprint.startDate)} → {fmtDay(selectedSprint.endDate)}</span>
               <Badge variant={selectedSprint.status === "ACTIVE" ? "default" : "outline"} className="text-[11px] font-medium tracking-wide">
                 {sprintStatusLabel(selectedSprint.status)}
@@ -175,9 +175,34 @@ export function ProjectDashboardView() {
           )}
         </div>
 
-        {/* Thanh Progress mini bên cạnh */}
-        <div className="flex items-center gap-3 shrink-0 min-w-[170px]">
-          <div className="flex-1 space-y-1">
+        {/* Chỉ số lệch giờ (MAPE) + Thanh Progress mini */}
+        <div className="flex items-center gap-4 shrink-0 flex-wrap">
+          {d.mape && (
+            <div
+              className="flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/30 px-2.5 py-1 text-xs"
+              title="MAPE = (1/n) × Σ |Actual − Estimated| / Actual × 100% trên các công việc đã hoàn thành"
+            >
+              <span className="text-muted-foreground">Lệch giờ (MAPE):</span>
+              <span
+                className={cn(
+                  "font-semibold tabular-nums",
+                  d.mape.value == null
+                    ? "text-muted-foreground"
+                    : d.mape.value > 30
+                      ? "text-destructive"
+                      : d.mape.value > 15
+                        ? "text-warning"
+                        : "text-success",
+                )}
+              >
+                {d.mape.value != null ? `${d.mape.value.toFixed(1)}%` : "—"}
+              </span>
+              <span className="text-[10px] text-muted-foreground tabular-nums">
+                (n={d.mape.sampleSize})
+              </span>
+            </div>
+          )}
+          <div className="min-w-[150px] space-y-1">
             <div className="flex items-center justify-between text-xs text-muted-foreground font-medium">
               <span>Tiến độ</span>
               <span className="tabular-nums font-semibold text-foreground">{progressPct}%</span>
@@ -233,12 +258,27 @@ export function ProjectDashboardView() {
           ) : (
             /* Chế độ 2: Tổng quan Toàn dự án (__all) */
             <div className="space-y-5">
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-3 sm:gap-4">
                 <Stat icon={ClipboardList} label="Tổng công việc" value={d.counts.total} />
                 <Stat icon={CheckCircle2} label="Hoàn thành" value={d.counts.done} hint={`${progressPct}%`} tone="success" />
                 <Stat icon={Clock} label="Đang mở" value={d.counts.open} />
                 <Stat icon={AlertTriangle} label="Quá hạn" value={d.counts.overdue} tone={d.counts.overdue ? "destructive" : undefined} />
                 <Stat icon={UserX} label="Chưa giao" value={d.counts.unassigned} tone={d.counts.unassigned ? "warning" : undefined} />
+                <Stat
+                  icon={Clock}
+                  label="Lệch giờ (MAPE)"
+                  value={d.mape?.value != null ? `${d.mape.value.toFixed(1)}%` : "—"}
+                  hint={d.mape?.sampleSize ? `${d.mape.sampleSize} việc xong` : "chưa có mẫu"}
+                  tone={
+                    d.mape?.value != null
+                      ? d.mape.value > 30
+                        ? "destructive"
+                        : d.mape.value > 15
+                          ? "warning"
+                          : "success"
+                      : undefined
+                  }
+                />
               </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-stretch">
@@ -351,7 +391,7 @@ function Stat({
 }: {
   icon: typeof Clock;
   label: string;
-  value: number;
+  value: number | string;
   hint?: string;
   tone?: "success" | "warning" | "destructive";
 }) {

@@ -26,6 +26,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   AckAlertDto,
   CapacityTableQueryDto,
+  CheckAssignmentDto,
   WorkloadDetailsQueryDto,
   WorkloadQueryDto,
 } from './dto/workload.dto';
@@ -86,12 +87,15 @@ export class WorkloadController {
       where: { projectId },
       select: { userId: true },
     });
-    const res = await this.workload.computeUsers(
-      a.workspaceId,
-      members.map((m) => m.userId),
-      q.from ? toDate(q.from) : new Date(),
-      q.weeks ?? 4,
-    );
+    const [res, projectMape] = await Promise.all([
+      this.workload.computeUsers(
+        a.workspaceId,
+        members.map((m) => m.userId),
+        q.from ? toDate(q.from) : new Date(),
+        q.weeks ?? 4,
+      ),
+      this.workload.projectMape(projectId),
+    ]);
     // Tải là xuyên dự án; nhưng danh sách task cấu thành chỉ lộ task của dự án này (hoặc của chính mình)
     return {
       users: res.users.map((u) => ({
@@ -108,7 +112,28 @@ export class WorkloadController {
       })),
       spread: res.spread,
       thresholds: res.settings.workload.thresholds,
+      mape: {
+        value: projectMape.mape,
+        sampleSize: projectMape.sampleSize,
+        totalEstimatedHours: projectMape.totalEstimatedHours,
+        totalActualHours: projectMape.totalActualHours,
+      },
     };
+  }
+
+  @Post('projects/:projectId/workload/check-assignment')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Kiểm tra cảnh báo Burnout & gợi ý tái phân bổ trước khi giao việc cho nhân sự (Bước 3)',
+  })
+  async checkAssignment(
+    @CurrentUser() user: JwtUser,
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: CheckAssignmentDto,
+  ) {
+    await this.access.assertEdit(user.id, projectId);
+    return this.workload.checkAssignmentImpact(projectId, dto);
   }
 
   @Get('users/:userId/workload/details')

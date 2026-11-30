@@ -79,19 +79,19 @@ export function ProjectSettingsView() {
           <AlertDescription className="text-[11px]">Chỉ đọc; mở lại ở tab Chung.</AlertDescription>
         </Alert>
       )}
-      <Tabs defaultValue={params.get("tab") && params.get("tab") !== "sprints" ? params.get("tab")! : "columns"} className="space-y-4">
-        <TabsList className="grid w-full lg:w-[600px] grid-cols-4">
-          <TabsTrigger value="columns" className="text-xs gap-1.5">
-            <Columns3 className="h-3.5 w-3.5" /> Cột
+      <Tabs defaultValue={params.get("tab") && params.get("tab") !== "sprints" ? params.get("tab")! : "columns"} className="space-y-4 min-w-0">
+        <TabsList className="grid w-full max-w-[600px] h-auto grid-cols-2 sm:grid-cols-4 gap-1">
+          <TabsTrigger value="columns" className="text-xs gap-1.5 min-w-0">
+            <Columns3 className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">Cột</span>
           </TabsTrigger>
-          <TabsTrigger value="labels" className="text-xs gap-1.5">
-            <Tags className="h-3.5 w-3.5" /> Nhãn
+          <TabsTrigger value="labels" className="text-xs gap-1.5 min-w-0">
+            <Tags className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">Nhãn</span>
           </TabsTrigger>
-          <TabsTrigger value="members" className="text-xs gap-1.5">
-            <Users className="h-3.5 w-3.5" /> Thành viên
+          <TabsTrigger value="members" className="text-xs gap-1.5 min-w-0">
+            <Users className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">Thành viên</span>
           </TabsTrigger>
-          <TabsTrigger value="general" className="text-xs gap-1.5">
-            <Info className="h-3.5 w-3.5" /> Chung
+          <TabsTrigger value="general" className="text-xs gap-1.5 min-w-0">
+            <Info className="h-3.5 w-3.5 shrink-0" /> <span className="truncate">Chung</span>
           </TabsTrigger>
         </TabsList>
         <TabsContent value="columns">

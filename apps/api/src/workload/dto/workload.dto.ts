@@ -5,12 +5,14 @@ import {
   IsArray,
   IsDateString,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 
 export class WorkloadQueryDto {
@@ -69,4 +71,67 @@ export class CapacityTableQueryDto {
   @ArrayMaxSize(50)
   @IsUUID('4', { each: true })
   taskIds?: string[];
+}
+
+export class RequiredSkillInputDto {
+  @IsUUID()
+  skillId!: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  minLevel?: number;
+}
+
+export class CheckAssignmentDto {
+  @ApiPropertyOptional({ description: 'Task đã tồn tại (nếu đang sửa người làm)' })
+  @IsOptional()
+  @IsUUID()
+  taskId?: string;
+
+  @ApiPropertyOptional({ type: [String], description: 'Danh sách userId dự kiến giao' })
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsUUID('4', { each: true })
+  assigneeIds!: string[];
+
+  @ApiPropertyOptional({ description: 'Giờ ước lượng (khi tạo task mới hoặc chưa có taskId)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(400)
+  estimateHours?: number;
+
+  @ApiPropertyOptional({ description: 'Độ khó 1–5' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  difficulty?: number;
+
+  @ApiPropertyOptional({ description: 'Ngày bắt đầu YYYY-MM-DD' })
+  @IsOptional()
+  @IsDateString()
+  startDate?: string;
+
+  @ApiPropertyOptional({ description: 'Hạn hoàn thành YYYY-MM-DD' })
+  @IsOptional()
+  @IsDateString()
+  dueDate?: string;
+
+  @ApiPropertyOptional({ description: 'Sprint dự kiến' })
+  @IsOptional()
+  @IsUUID()
+  sprintId?: string;
+
+  @ApiPropertyOptional({ type: [RequiredSkillInputDto] })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RequiredSkillInputDto)
+  requiredSkills?: RequiredSkillInputDto[];
 }

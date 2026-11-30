@@ -41,9 +41,23 @@ export const roomOfUser = (userId: string): string => `user:${userId}`;
  */
 @WebSocketGateway({
   cors: {
-    origin: (process.env.CORS_ORIGIN ?? 'http://localhost:3001')
-      .split(',')
-      .map((s) => s.trim()),
+    origin: (
+      origin: string | undefined,
+      cb: (err: Error | null, allow?: boolean) => void,
+    ) => {
+      if (!origin) return cb(null, true);
+      const allowed = (
+        process.env.CORS_ORIGIN ??
+        'http://localhost:3001,http://localhost:3000,http://127.0.0.1:3001,http://127.0.0.1:3000'
+      )
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (allowed.includes('*') || allowed.includes(origin)) {
+        return cb(null, true);
+      }
+      return cb(null, false);
+    },
     credentials: true,
   },
   transports: ['websocket', 'polling'],

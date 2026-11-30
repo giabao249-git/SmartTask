@@ -9,6 +9,8 @@ import {
 import { ProjectAccessService } from '../common/access/project-access.service';
 import { AppError } from '../common/app-error';
 import { ForecastService } from '../forecast/forecast.service';
+import { isConclusive } from '../metrics/domain/skill-evidence';
+import { SkillEvidenceService } from '../metrics/skill-evidence.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { WorkloadService } from '../workload/workload.service';
 
@@ -17,6 +19,7 @@ import {
   type ResolvedAiConfig,
 } from './ai-config/ai-config.service';
 import { hashPrompt } from './ai-config/crypto.util';
+import { DeterministicAllocatorService } from './allocator/deterministic-allocator.service';
 import {
   ContextBuilderService,
   type BuildInput,
@@ -78,8 +81,8 @@ interface ExplainCacheEntry {
 
 /**
  * Điều phối MỘT LƯỢT AI (docs 05 §9): quyền → hạn mức → ContextBuilder (nạp mới) → AiProvider → ResponseParser →
- * ActionValidator → (gọi lại 1 lần kèm lỗi để LLM tự sửa) → lưu DRAFT. Backend không xếp hạng, không thay đề xuất;
- * ghi DB chỉ ở `apply` sau khi PM xác nhận, qua Executor → TasksService.
+ * DeterministicAllocator → ActionValidator → (gọi lại 1 lần kèm lỗi để LLM tự sửa) → lưu DRAFT.
+ * Ghi DB chỉ ở `apply` sau khi PM xác nhận, qua Executor → TasksService.
  */
 @Injectable()
 export class AiService {
@@ -92,12 +95,14 @@ export class AiService {
     private readonly aiConfig: AiConfigService,
     private readonly context: ContextBuilderService,
     private readonly provider: AiProviderService,
+    private readonly allocator: DeterministicAllocatorService,
     private readonly validator: ActionValidatorService,
     private readonly proposals: ProposalsService,
     private readonly executor: ExecutorService,
     private readonly quota: QuotaService,
     private readonly forecast: ForecastService,
     private readonly workload: WorkloadService,
+    private readonly evidence: SkillEvidenceService,
   ) {}
 
 
@@ -153,14 +158,30 @@ export class AiService {
           requirement: dto.requirement,
           detail,
         };
+        const skipAllocator = /\[\[fake:/i.test(dto.requirement);
+        let enforcedAction: StructuredAction | null = null;
         const turn = await this.runTurn(
           config,
           buildInput,
           endpoint,
           dto.requirement,
           async (action, ctx) => {
-            if (action.type !== 'DECOMPOSE_PROPOSAL') return null;
-            return this.validator.validateDecompose(action, {
+            if (action.type !== 'DECOMPOSE_PROPOSAL') {
+              enforcedAction = action;
+              return null;
+            }
+            const nextAction = skipAllocator
+              ? action
+              : (
+                  await this.allocator.enforceForProposal(action, {
+                    projectId,
+                    workspaceId: access.workspaceId,
+                    sprintId: ctx.meta.sprintId,
+                    codes: ctx.codes,
+                  })
+                ).action;
+            enforcedAction = nextAction;
+            return this.validator.validateDecompose(nextAction, {
               codes: ctx.codes,
               projectId,
               workspaceId: access.workspaceId,
@@ -168,12 +189,13 @@ export class AiService {
             });
           },
         );
+        const finalAction = enforcedAction ?? turn.action;
 
         // ASK_CLARIFICATION / CHAT_RESPONSE: không có gì để lưu thành đề xuất — trả về để UI hỏi lại
-        if (turn.action.type !== 'DECOMPOSE_PROPOSAL')
+        if (finalAction.type !== 'DECOMPOSE_PROPOSAL')
           return {
             proposalId: null,
-            action: turn.action,
+            action: finalAction,
             validation: null,
             cached: false,
             usage: turn.usage,
@@ -193,8 +215,8 @@ export class AiService {
               sprintId: turn.ctx.meta.sprintId,
               requirementHash,
             },
-            action: turn.action,
-            proposed: turn.action,
+            action: finalAction,
+            proposed: finalAction,
             resolution,
           },
           codeMap: turn.ctx.codes.toJSON(),
@@ -203,7 +225,7 @@ export class AiService {
         await this.provider.attachLog(turn.logId, { proposalId: row.id });
         return {
           proposalId: row.id,
-          action: turn.action,
+          action: finalAction,
           validation: validationOnly,
           cached: false,
           usage: turn.usage,
@@ -349,12 +371,29 @@ Quy định BẮT BUỘC:
     }
 
     const today = new Date();
-    const wl = await this.workload.computeUsers(
-      access.workspaceId,
-      memberUserIds,
-      today,
-      4,
-      { projectId },
+    // Tính tải TOÀN WORKSPACE để nhất quán với trang Tải công việc (chỉ lọc task thuộc dự án để điều chuyển)
+    const [wl, wsMembers, skillsList, evidenceProfiles] = await Promise.all([
+      this.workload.computeUsers(access.workspaceId, memberUserIds, today, 4, {
+        today,
+      }),
+      this.prisma.workspaceMember.findMany({
+        where: {
+          workspaceId: access.workspaceId,
+          userId: { in: memberUserIds },
+        },
+        select: { userId: true, role: true },
+      }),
+      this.prisma.userSkill.findMany({
+        where: {
+          userId: { in: memberUserIds },
+          skill: { workspaceId: access.workspaceId },
+        },
+        include: { skill: { select: { id: true, name: true } } },
+      }),
+      this.evidence.profiles(access.workspaceId, memberUserIds, today),
+    ]);
+    const viewerIds = new Set(
+      wsMembers.filter((w) => w.role === 'VIEWER').map((w) => w.userId),
     );
 
     const thresholds = wl.settings.workload.thresholds;
@@ -418,7 +457,10 @@ Quy định BẮT BUỘC:
     const overloaded = targetWeekUsers.filter(
       (u) => u.utilization >= thresholds.overload || u.utilization > 1.0,
     );
-    const available = targetWeekUsers.filter((u) => u.utilization < thresholds.high);
+    // Loại VIEWER và chấp nhận mọi người còn dưới ngưỡng đầy (thresholds.full)
+    const available = targetWeekUsers.filter(
+      (u) => !viewerIds.has(u.userId) && u.utilization < thresholds.full,
+    );
 
     if (overloaded.length === 0) {
       return {
@@ -434,7 +476,7 @@ Quy định BẮT BUỘC:
 
     if (available.length === 0) {
       return {
-        summary: `Có ${overloaded.length} thành viên bị quá tải nhưng toàn bộ nhóm đều đang bận rộn trong tuần này. Cân nhắc bổ sung nhân sự hoặc lùi hạn một số công việc.`,
+        summary: `Có ${overloaded.length} thành viên bị quá tải nhưng toàn bộ nhóm đều đang đầy tải trong tuần này. Cân nhắc bổ sung nhân sự hoặc lùi hạn một số công việc.`,
         weekIndex: targetWeekIndex,
         weekStart: targetWeek?.weekStart ?? null,
         weeksSummary,
@@ -447,7 +489,15 @@ Quy định BẮT BUỘC:
       u.tasks.map((t) => t.taskId),
     );
     const detailedTasks = await this.prisma.task.findMany({
-      where: { id: { in: candidateTaskIds }, deletedAt: null },
+      where: {
+        id: { in: candidateTaskIds },
+        deletedAt: null,
+        ...(sprintId && sprintId !== '__all'
+          ? sprintId === '__backlog'
+            ? { sprintId: null }
+            : { sprintId }
+          : {}),
+      },
       select: {
         id: true,
         number: true,
@@ -456,6 +506,8 @@ Quy định BẮT BUỘC:
         estimateHours: true,
         skills: {
           select: {
+            skillId: true,
+            minLevel: true,
             skill: { select: { name: true } },
           },
         },
@@ -464,17 +516,19 @@ Quy định BẮT BUỘC:
     });
     const taskDetailsMap = new Map(detailedTasks.map((t) => [t.id, t]));
 
-    // Lấy trước kỹ năng của các thành viên tiềm năng nhận việc
-    const availableUserIds = available.map((u) => u.userId);
-    const userSkillsMap = new Map<string, string[]>();
-    const skillsList = await this.prisma.userSkill.findMany({
-      where: { userId: { in: availableUserIds } },
-      include: { skill: true },
-    });
+    // Hợp nhất Skill Matrix (user_skills) + bằng chứng thực tế theo skillId → level
+    const userSkillLevels = new Map<string, Map<string, number>>();
     for (const us of skillsList) {
-      const list = userSkillsMap.get(us.userId) ?? [];
-      list.push(us.skill.name);
-      userSkillsMap.set(us.userId, list);
+      const m = userSkillLevels.get(us.userId) ?? new Map<string, number>();
+      m.set(us.skillId, us.level);
+      userSkillLevels.set(us.userId, m);
+    }
+    for (const [uid, profs] of evidenceProfiles.entries()) {
+      const m = userSkillLevels.get(uid) ?? new Map<string, number>();
+      for (const ev of profs) {
+        if (isConclusive(ev)) m.set(ev.skillId, ev.level);
+      }
+      userSkillLevels.set(uid, m);
     }
 
     // Sắp xếp người nhận tiềm năng: người có tải thấp nhất lên đầu
@@ -489,17 +543,22 @@ Quy định BẮT BUỘC:
       fromUserId: string;
       fromUserName: string;
       fromUserAvatar: string | null;
+      fromBaseLoad: number;
       fromCurrentLoad: number;
       fromNewLoad: number;
       toUserId: string;
       toUserName: string;
       toUserAvatar: string | null;
+      toBaseLoad: number;
       toCurrentLoad: number;
       toNewLoad: number;
       reason: string;
       matchingSkills: string[];
     }> = [];
 
+    const baseUtil = new Map(
+      targetWeekUsers.map((u) => [u.userId, Math.round(u.utilization * 100) / 100]),
+    );
     const simLoad = new Map(
       targetWeekUsers.map((u) => [u.userId, { load: u.effLoad, cap: u.effCap }]),
     );
@@ -517,36 +576,47 @@ Quy định BẮT BUỘC:
         const fromState = simLoad.get(ov.userId)!;
         const currentFromUtil =
           fromState.cap > 0 ? fromState.load / fromState.cap : 1;
-        if (currentFromUtil <= 1.05 && moves.length > 0) {
+        if (currentFromUtil <= 1.0 && moves.length > 0) {
           break;
         }
 
-        let bestTarget = null;
+        let bestTarget: (typeof available)[number] | null = null;
         let bestScore = -999;
-        const taskSkillNames = t.details!.skills.map((s) => s.skill.name.toLowerCase());
+        let bestMatchedNames: string[] = [];
+        const reqSkills = t.details!.skills;
 
         for (const target of available) {
+          if (target.userId === ov.userId) continue;
           const toState = simLoad.get(target.userId)!;
           const newToLoad = toState.load + t.hoursEff;
           const newToUtil = toState.cap > 0 ? newToLoad / toState.cap : 1;
 
-          if (newToUtil > thresholds.full + 0.1) {
+          // Không làm người nhận vượt ngưỡng quá tải
+          if (newToUtil > thresholds.overload) {
             continue;
           }
 
-          let score = (1.0 - newToUtil) * 50;
-          const targetSkills = userSkillsMap.get(target.userId) ?? [];
-          const hasMatchingSkill = taskSkillNames.some((sk) =>
-            targetSkills.some((ts) => ts.toLowerCase() === sk),
-          );
-
-          if (hasMatchingSkill) {
-            score += 30;
+          const targetMap = userSkillLevels.get(target.userId) ?? new Map<string, number>();
+          let skillRatio = reqSkills.length ? 0 : 0.7;
+          const matched: string[] = [];
+          if (reqSkills.length) {
+            let sum = 0;
+            for (const rs of reqSkills) {
+              const lv = targetMap.get(rs.skillId) ?? 0;
+              if (lv > 0) matched.push(`${rs.skill.name} L${lv}`);
+              sum += Math.min(1, lv / Math.max(1, rs.minLevel));
+            }
+            skillRatio = sum / reqSkills.length;
           }
+
+          const fullPenalty = newToUtil > thresholds.full ? 20 : 0;
+          const score =
+            skillRatio * 55 + (1.0 - newToUtil) * 45 - fullPenalty;
 
           if (score > bestScore) {
             bestScore = score;
             bestTarget = target;
+            bestMatchedNames = matched;
           }
         }
 
@@ -564,15 +634,10 @@ Quy định BẮT BUỘC:
             fromState.cap > 0 ? fromState.load / fromState.cap : 0;
           const toNewLoad = toState.cap > 0 ? toState.load / toState.cap : 0;
 
-          const targetSkills = userSkillsMap.get(bestTarget.userId) ?? [];
-          const matchedSkills = t.details!.skills
-            .map((s) => s.skill.name)
-            .filter((sk) => targetSkills.some((ts) => ts.toLowerCase() === sk.toLowerCase()));
-
           const skillText =
-            matchedSkills.length > 0
-              ? `phù hợp kỹ năng (${matchedSkills.join(', ')})`
-              : 'có thời gian trống';
+            bestMatchedNames.length > 0
+              ? `phù hợp kỹ năng (${bestMatchedNames.join(', ')})`
+              : 'còn quỹ giờ trống';
 
           moves.push({
             taskId: t.taskId,
@@ -585,15 +650,20 @@ Quy định BẮT BUỘC:
             fromUserId: ov.userId,
             fromUserName: ov.fullName,
             fromUserAvatar: ov.avatarUrl,
+            fromBaseLoad: baseUtil.get(ov.userId) ?? Math.round(fromCurrentLoad * 100) / 100,
             fromCurrentLoad: Math.round(fromCurrentLoad * 100) / 100,
             fromNewLoad: Math.round(fromNewLoad * 100) / 100,
             toUserId: bestTarget.userId,
             toUserName: bestTarget.fullName,
             toUserAvatar: bestTarget.avatarUrl,
+            toBaseLoad: baseUtil.get(bestTarget.userId) ?? Math.round(toCurrentLoad * 100) / 100,
             toCurrentLoad: Math.round(toCurrentLoad * 100) / 100,
             toNewLoad: Math.round(toNewLoad * 100) / 100,
-            reason: `${bestTarget.fullName} ${skillText}, tải hiện tại ${Math.round(toCurrentLoad * 100)}%; giúp giải toả ${Math.round((fromCurrentLoad - fromNewLoad) * 100)}% tải cho ${ov.fullName}.`,
-            matchingSkills: matchedSkills.length > 0 ? matchedSkills : t.details!.skills.map((s) => s.skill.name),
+            reason: `${bestTarget.fullName} ${skillText}, tải ${Math.round(toCurrentLoad * 100)}% → ${Math.round(toNewLoad * 100)}%; giúp giảm ${Math.round((fromCurrentLoad - fromNewLoad) * 100)}% tải cho ${ov.fullName}.`,
+            matchingSkills:
+              bestMatchedNames.length > 0
+                ? bestMatchedNames
+                : t.details!.skills.map((s) => s.skill.name),
           });
 
           if (moves.length >= 6) break;
@@ -605,7 +675,7 @@ Quy định BẮT BUỘC:
 
     const summary =
       moves.length > 0
-        ? `Đề xuất điều chuyển ${moves.length} công việc từ ${overloaded.length} nhân sự quá tải sang các thành viên còn quỹ giờ trống.`
+        ? `Đề xuất điều chuyển ${moves.length} công việc từ ${overloaded.length} nhân sự quá tải sang các thành viên phù hợp Skill Matrix & còn quỹ giờ trống.`
         : `Không tìm được phương án điều chuyển an toàn để không làm quá tải các thành viên khác.`;
 
     return {
@@ -753,7 +823,7 @@ Quy định BẮT BUỘC:
     );
   }
 
-  /** Người sửa tay một item trên panel (docs 12 §5) — không qua LLM; validate lại cả proposal; version +1. */
+  /** Người sửa tay một item trên panel (docs 12 §5) — không qua LLM; chỉ validate các mục còn DRAFT; version +1. */
   async patchItem(
     userId: string,
     id: string,
@@ -773,11 +843,23 @@ Quy định BẮT BUỘC:
       });
     const action = this.proposals.patched(row, draftKey, parsed.data);
     const payload = row.payload as unknown as ProposalPayload;
-    const validation = await this.validator.validateAction(action, {
+    const statuses = (row.itemStatus ?? {}) as ItemStatusMap;
+    const draftOnlyKeys = Object.keys(statuses).filter(
+      (k) => statuses[k] === 'DRAFT',
+    );
+    const externalDraftKeys = new Set(
+      Object.keys(statuses).filter((k) => statuses[k] !== 'DRAFT'),
+    );
+    const toValidate = draftOnlyKeys.length
+      ? filterItems(action, draftOnlyKeys)
+      : action;
+    const validation = await this.validator.validateAction(toValidate, {
       codes: CodeBook.from(row.codeMap as never),
       projectId: row.projectId,
       workspaceId: access.workspaceId,
       sprintId: payload.request.sprintId,
+      externalDraftKeys,
+      allowOverload: true,
     });
     const { resolution, ...validationOnly } = validation;
     const updated = await this.proposals.savePatched(
@@ -785,7 +867,13 @@ Quy định BẮT BUỘC:
       action,
       validationOnly,
       resolution,
-      { editedKey: draftKey },
+      {
+        editedKey: draftKey,
+        historySummary: `Sửa tay ${draftKey}`,
+        ...(parsed.data.sprint !== undefined
+          ? { sprintId: resolution.sprintId }
+          : {}),
+      },
     );
     return this.proposals.view(updated);
   }
@@ -905,6 +993,7 @@ Quy định BẮT BUỘC:
     logId: string | null;
   }> {
     let previousErrors: ValidationIssue[] | undefined;
+    let maxOutputTokens: number | undefined;
     let usage: TurnUsage | null = null;
     let last: {
       action: StructuredAction;
@@ -925,13 +1014,18 @@ Quy định BẮT BUỘC:
         workspaceId: ctx.meta.workspaceId,
         userId: buildInput.userId,
         userMessage,
+        ...(maxOutputTokens ? { maxOutputTokens } : {}),
         promptVersions: {
           master: ctx.meta.masterVersion,
           workspace: ctx.meta.workspacePromptVersion,
         },
       });
       usage = accumulate(usage, call, attempt, ctx.prompt.chars);
-      const parsed = parseStructuredAction(call.text);
+      const parsed = parseStructuredAction(call.text, {
+        codes: ctx.codes,
+        members: ctx.meta.members,
+        tasks: ctx.meta.tasks,
+      });
       if (parsed.repairs?.length)
         this.logger.warn(
           `[AI] đã nắn đầu ra (lần ${attempt}): ${parsed.repairs.join('; ')}`,
@@ -939,7 +1033,7 @@ Quy định BẮT BUỘC:
       if (parsed.parseFailed) {
         await this.markInvalid(call.logId, call.text, parsed.issues);
         this.logger.warn(
-          `[AI] JSON không hợp lệ (lần ${attempt}): ${parsed.issues?.join('; ')}`,
+          `[AI] JSON không hợp lệ (lần ${attempt}${call.truncated ? ', TRUNCATED' : ''}): ${parsed.issues?.join('; ')}`,
         );
         last = {
           action: parsed.action,
@@ -947,11 +1041,19 @@ Quy định BẮT BUỘC:
           ctx,
           logId: call.logId,
         };
+        if (call.truncated) {
+          maxOutputTokens = Math.max(
+            (config.advanced.maxOutputTokens ?? 4096) * 2,
+            8192,
+          );
+        }
         previousErrors = [
           {
             path: '$',
             code: 'AI_RESPONSE_INVALID',
-            message: `Đầu ra không đúng schema: ${(parsed.issues ?? []).slice(0, 5).join('; ')}`,
+            message: call.truncated
+              ? 'Đầu ra JSON bị cắt cụt vì quá dài. Hãy viết thật gọn (rút ngắn description/reason, dùng updates[]/operations[] thay vì in lại toàn bộ task).'
+              : `Đầu ra không đúng schema: ${(parsed.issues ?? []).slice(0, 5).join('; ')}`,
           },
         ];
         continue;
@@ -972,8 +1074,8 @@ Quy định BẮT BUỘC:
             path: noPatch ? 'patch' : 'reply',
             code: 'AI_RESPONSE_INVALID',
             message: noPatch
-              ? 'UPDATE_TASK_DRAFT thiếu "patch". Người dùng muốn sửa thì gửi lại UPDATE_TASK_DRAFT với patch chứa đúng trường cần đổi (ví dụ {"estimateHours":8,"difficulty":4}); chỉ trả lời thì dùng CHAT_RESPONSE và không nói "đã cập nhật".'
-              : 'CHAT_RESPONSE không thay đổi gì nhưng reply nói đã làm. Muốn sửa/giao/tạo thì trả đúng type đề xuất (UPDATE_TASK_DRAFT/ASSIGN_PROPOSAL/CREATE_TASK_DRAFT); chỉ trả lời thì không nói "đã …".',
+              ? 'UPDATE_TASK_DRAFT thiếu "patch" hoặc "updates". Người dùng muốn sửa 1/nhiều việc thì gửi UPDATE_TASK_DRAFT kèm patch/updates/where/swapAssignees; chỉ trả lời thì dùng CHAT_RESPONSE và không nói "đã cập nhật".'
+              : 'CHAT_RESPONSE không thay đổi gì nhưng reply nói đã làm. Muốn sửa/giao/tạo thì trả đúng type đề xuất (UPDATE_TASK_DRAFT/BATCH_ACTIONS/ASSIGN_PROPOSAL/CREATE_TASK_DRAFT); chỉ trả lời thì không nói "đã …".',
           },
         ];
         continue;

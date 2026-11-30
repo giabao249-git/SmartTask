@@ -212,6 +212,14 @@ export class ChatDto {
   @IsOptional()
   @IsUUID()
   sprintId?: string;
+  @ApiPropertyOptional({
+    description:
+      'Mã định danh tin nhắn do client sinh (UUID) — đảm bảo idempotent khi retry sau sự cố mạng, tránh double-book',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  clientMessageId?: string;
 }
 
 export class CreateSessionDto {

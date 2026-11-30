@@ -32,7 +32,9 @@ export function burnoutScore(
   w: BurnoutWeights,
 ): BurnoutResult {
   const u = Number.isFinite(i.utilization) ? i.utilization : 2;
-  const b = {
+  // Quá tải cấp tính (> 110%) kích hoạt cảnh báo ngay cả khi chưa có snapshot nhiều tuần liên tiếp
+  const acuteOverload = u > 1.1 ? Math.min(40, (u - 1.1) * 350) : 0;
+  const b: Record<string, number> = {
     utilization: w.utilization * Math.min(u / 1.2, 1),
     consecutiveWeeks:
       w.consecutiveWeeks * Math.min(i.consecutiveHighWeeks / 3, 1),
@@ -44,12 +46,16 @@ export function burnoutScore(
     onTime:
       i.onTimeRate === null ? 0 : w.onTime * Math.max(0, 1 - i.onTimeRate),
     checkin: i.lowCheckinTwice ? w.checkin : 0,
+    ...(acuteOverload > 0 ? { acuteOverload } : {}),
   };
-  const score = Math.round(Object.values(b).reduce((s, x) => s + x, 0));
+  const score = Math.min(
+    100,
+    Math.round(Object.values(b).reduce((s, x) => s + x, 0)),
+  );
   const label =
-    score >= w.alertAt
+    score >= w.alertAt || u >= 1.2
       ? 'BURNOUT_RISK'
-      : score >= w.watchAt
+      : score >= w.watchAt || u >= 1.1
         ? 'WATCH'
         : 'NORMAL';
   return {

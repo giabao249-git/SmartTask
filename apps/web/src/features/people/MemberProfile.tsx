@@ -55,6 +55,12 @@ export function MemberProfile({ projectId, member, self }: { projectId: string; 
             />
             <Fact label="Đánh giá trung bình" value={p.avgRating == null ? "—" : `${vn(p.avgRating)}/5`} hint={p.avgRating == null ? "PM chưa đánh giá việc nào" : undefined} />
             <Fact label="Thực tế so với ước lượng" value={`×${vn(p.ear, 2)}`} hint={p.ear > 1.15 ? "thường tốn hơn ước lượng" : p.ear < 0.85 ? "thường nhanh hơn ước lượng" : "sát ước lượng"} />
+            <Fact
+              label="Chỉ số lệch giờ (MAPE)"
+              value={p.mape == null ? "—" : `${vn(p.mape, 1)}%`}
+              hint={p.mapeSampleSize ? `trên ${p.mapeSampleSize} việc đã xong` : "chưa có dữ liệu thực tế"}
+              tone={p.mape != null && p.mape > 30 ? "danger" : p.mape != null && p.mape > 15 ? "warning" : undefined}
+            />
             <Fact label="Phải làm lại (mở lại)" value={String(p.reopenCount)} tone={p.reopenCount ? "warning" : undefined} />
             <Fact label="Đang mở" value={String(p.openTasks)} hint={p.overdueOpen ? `${p.overdueOpen} việc quá hạn` : undefined} tone={p.overdueOpen ? "danger" : undefined} />
           </div>

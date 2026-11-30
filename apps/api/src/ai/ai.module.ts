@@ -14,6 +14,7 @@ import { IdentityAdminController } from './chat/identity-admin.controller';
 import { IdentityService } from './chat/identity.service';
 import { AiQueryController } from './query/query.controller';
 import { AiQueryService } from './query/query.service';
+import { DeterministicAllocatorService } from './allocator/deterministic-allocator.service';
 import { ContextBuilderService } from './context/context-builder.service';
 import { ExecutorService } from './executor/executor.service';
 import { ProposalsService } from './proposals/proposals.service';
@@ -41,6 +42,7 @@ import { ActionValidatorService } from './validator/action-validator.service';
     GeminiPromptCacheService,
     AiProviderService,
     ContextBuilderService,
+    DeterministicAllocatorService,
     ActionValidatorService,
     ProposalsService,
     ExecutorService,

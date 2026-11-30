@@ -24,7 +24,14 @@ import {
   type ForecastCause,
 } from '../../forecast/forecast.service';
 import { SprintsService } from '../../sprints/sprints.service';
-import { CodeBook } from '../context/short-codes';
+import { CodeBook, type CodeMap } from '../context/short-codes';
+import {
+  isProposalAction,
+  itemsOf,
+  type ItemStatusMap,
+  type ProposalAction,
+} from '../proposals/draft-items';
+import type { ProposalPayload } from '../proposals/proposals.service';
 
 const DAY = 86_400_000;
 const PRIORITY_TONE: Record<
@@ -206,6 +213,8 @@ const INTENT_PERMISSION: Record<QueryIntent, 'read' | 'manage'> = {
   ACTIVITY_FEED: 'read',
   NOTIFICATION_LIST: 'read',
   AI_USAGE: 'manage', // sổ token là dữ liệu quản trị
+  ESTIMATION_ACCURACY: 'read',
+  DRAFT_SUMMARY: 'read',
 };
 
 /** Truy vấn nặng (tính tải, bảng năng lực) — chặn thời gian để không giữ khoá phiên chat quá lâu. */
@@ -392,6 +401,16 @@ export class AiQueryService {
         return {
           ...base,
           ...(await this.aiUsage(spec, ctx, acc.workspaceId, acc.canManage)),
+        };
+      case 'ESTIMATION_ACCURACY':
+        return {
+          ...base,
+          ...(await this.estimationAccuracy(spec, ctx)),
+        };
+      case 'DRAFT_SUMMARY':
+        return {
+          ...base,
+          ...(await this.draftSummary(ctx)),
         };
     }
   }
@@ -2214,6 +2233,259 @@ export class AiQueryService {
             })),
         },
       ] as QueryBlock[],
+    };
+  }
+
+  /** Chỉ số lệch giờ ước lượng (MAPE) của cả dự án hoặc lọc theo 1 nhân sự — số backend tính. */
+  private async estimationAccuracy(spec: DataQuerySpec, ctx: QueryContext) {
+    const mape = await this.workload.projectMape(ctx.projectId);
+    const members = await this.prisma.projectMember.findMany({
+      where: { projectId: ctx.projectId },
+      select: {
+        userId: true,
+        user: { select: { fullName: true, shortName: true } },
+      },
+    });
+    const nameById = new Map(
+      members.map((m) => [m.userId, m.user.shortName ?? m.user.fullName]),
+    );
+    const targetUid = spec.filters.user
+      ? spec.filters.user === 'me'
+        ? ctx.userId
+        : ctx.codes?.idOf('u', spec.filters.user)
+      : undefined;
+
+    if (mape.sampleSize === 0) {
+      return {
+        source: {
+          endpoint: 'GET /projects/:id/dashboard',
+          params: { projectId: ctx.projectId },
+          rowCount: 0,
+        },
+        blocks: [
+          {
+            kind: 'empty',
+            title: 'Chưa có đủ dữ liệu tính MAPE',
+            description:
+              'Dự án chưa có công việc hoàn thành nào ghi nhận đủ giờ ước lượng và giờ thực tế.',
+          },
+        ] as QueryBlock[],
+      };
+    }
+
+    const toneOf = (val: number | null): 'success' | 'warning' | 'danger' | 'muted' =>
+      val === null ? 'muted' : val <= 20 ? 'success' : val <= 35 ? 'warning' : 'danger';
+
+    const userEntries = Object.entries(mape.byUser)
+      .filter(([uid]) => !targetUid || uid === targetUid)
+      .sort((a, b) => (b[1].mape ?? -1) - (a[1].mape ?? -1));
+
+    const stats: StatItem[] = [
+      {
+        label: 'MAPE toàn dự án',
+        value: mape.mape !== null ? `${vn(mape.mape)}%` : '—',
+        tone: toneOf(mape.mape),
+        hint: `${mape.sampleSize} việc mẫu`,
+      },
+      { label: 'Tổng giờ ước lượng', value: hrs(mape.totalEstimatedHours) },
+      { label: 'Tổng giờ thực tế', value: hrs(mape.totalActualHours) },
+    ];
+
+    if (targetUid) {
+      const uStat = mape.byUser[targetUid];
+      stats.unshift({
+        label: `MAPE của ${nameById.get(targetUid) ?? 'thành viên'}`,
+        value: uStat?.mape !== null && uStat?.mape !== undefined ? `${vn(uStat.mape)}%` : 'Chưa có mẫu',
+        tone: toneOf(uStat?.mape ?? null),
+        hint: uStat ? `${uStat.sampleSize} việc mẫu` : undefined,
+      });
+    }
+
+    const blocks: QueryBlock[] = [{ kind: 'stat_row', items: stats }];
+    if (userEntries.length) {
+      blocks.push({
+        kind: 'table',
+        title: 'Chi tiết độ lệch ước lượng theo nhân sự',
+        columns: [
+          { key: 'member', label: 'Thành viên' },
+          { key: 'mape', label: 'MAPE (%)', align: 'right' },
+          { key: 'samples', label: 'Số việc mẫu', align: 'right' },
+        ],
+        rows: userEntries.map(([uid, s]) => ({
+          ref: { type: 'user', id: uid, key: nameById.get(uid) },
+          cells: {
+            member: nameById.get(uid) ?? uid,
+            mape: s.mape !== null ? `${vn(s.mape)}%` : '—',
+            samples: s.sampleSize,
+          },
+        })),
+      });
+    }
+
+    return {
+      source: {
+        endpoint: 'GET /projects/:id/dashboard',
+        params: { projectId: ctx.projectId, ...(targetUid ? { userId: targetUid } : {}) },
+        rowCount: mape.sampleSize,
+      },
+      blocks,
+    };
+  }
+
+  /** Tóm tắt bản nháp đang mở trong phiên chat hiện tại — chỉ đọc từ ai_proposals, không sửa draft. */
+  private async draftSummary(ctx: QueryContext) {
+    if (!ctx.sessionId) {
+      return {
+        source: { endpoint: 'GET /ai/sessions/:id/proposals', params: {}, rowCount: 0 },
+        blocks: [
+          {
+            kind: 'empty',
+            title: 'Chưa có bản nháp nào',
+            description: 'Phiên trò chuyện này chưa có đề xuất nào đang mở.',
+          },
+        ] as QueryBlock[],
+      };
+    }
+
+    const proposals = await this.prisma.aiProposal.findMany({
+      where: { sessionId: ctx.sessionId, status: 'DRAFT' },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        kind: true,
+        payload: true,
+        itemStatus: true,
+        codeMap: true,
+        validationResult: true,
+      },
+    });
+
+    const members = await this.prisma.projectMember.findMany({
+      where: { projectId: ctx.projectId },
+      select: {
+        userId: true,
+        user: { select: { fullName: true, shortName: true } },
+      },
+    });
+    const nameById = new Map(
+      members.map((m) => [m.userId, m.user.shortName ?? m.user.fullName]),
+    );
+
+    let openCount = 0;
+    let totalHours = 0;
+    let totalErrors = 0;
+    let totalWarnings = 0;
+    const byAssignee = new Map<string, { count: number; hours: number }>();
+    const items: BlockItem[] = [];
+
+    for (const p of proposals) {
+      const payload = p.payload as unknown as ProposalPayload;
+      if (!isProposalAction(payload.action)) continue;
+      const statuses = (p.itemStatus ?? {}) as ItemStatusMap;
+      const map = (p.codeMap ?? {}) as Partial<CodeMap>;
+      const val = p.validationResult as {
+        errors?: unknown[];
+        warnings?: unknown[];
+      } | null;
+      totalErrors += val?.errors?.length ?? 0;
+      totalWarnings += val?.warnings?.length ?? 0;
+
+      for (const it of itemsOf(payload.action as ProposalAction)) {
+        if ((statuses[it.draftKey] ?? 'DRAFT') !== 'DRAFT') continue;
+        openCount += 1;
+        const h = it.estimateHours ?? 0;
+        totalHours += h;
+        const uid = it.assignee ? map.users?.[it.assignee] : undefined;
+        const personLabel = uid
+          ? (nameById.get(uid) ?? it.assignee!)
+          : it.assignee ?? 'Chưa giao';
+        const prev = byAssignee.get(personLabel) ?? { count: 0, hours: 0 };
+        byAssignee.set(personLabel, {
+          count: prev.count + 1,
+          hours: round1(prev.hours + h),
+        });
+        items.push({
+          title: `${it.draftKey} · ${it.title}`,
+          badges: [
+            ...(it.priority
+              ? [
+                  {
+                    text: PRIORITY_LABEL[it.priority] ?? it.priority,
+                    tone: PRIORITY_TONE[it.priority] ?? 'default',
+                  },
+                ]
+              : []),
+            ...(it.taskType
+              ? [{ text: TYPE_LABEL[it.taskType] ?? it.taskType, tone: 'muted' as const }]
+              : []),
+          ],
+          meta: [
+            { icon: 'user', text: personLabel },
+            ...(it.estimateHours != null ? [{ icon: 'clock' as const, text: hrs(it.estimateHours) }] : []),
+            ...(it.due ? [{ icon: 'calendar' as const, text: `hạn ${dm(it.due)}` }] : []),
+          ],
+        });
+      }
+    }
+
+    if (openCount === 0) {
+      return {
+        source: {
+          endpoint: 'GET /ai/sessions/:id/proposals',
+          params: { sessionId: ctx.sessionId },
+          rowCount: 0,
+        },
+        blocks: [
+          {
+            kind: 'empty',
+            title: 'Không có bản nháp chờ duyệt',
+            description: 'Tất cả đề xuất trong phiên đã được duyệt hoặc đã bỏ.',
+          },
+        ] as QueryBlock[],
+      };
+    }
+
+    const blocks: QueryBlock[] = [
+      {
+        kind: 'stat_row',
+        items: [
+          { label: 'Bản nháp chờ duyệt', value: openCount },
+          { label: 'Tổng giờ dự kiến', value: hrs(totalHours) },
+          {
+            label: 'Lỗi / Cảnh báo',
+            value: `${totalErrors} / ${totalWarnings}`,
+            tone: totalErrors > 0 ? 'danger' : totalWarnings > 0 ? 'warning' : 'success',
+          },
+        ],
+      },
+      {
+        kind: 'table',
+        title: 'Phân bổ bản nháp theo thành viên',
+        columns: [
+          { key: 'member', label: 'Thành viên' },
+          { key: 'count', label: 'Số việc', align: 'right' },
+          { key: 'hours', label: 'Tổng giờ', align: 'right' },
+        ],
+        rows: [...byAssignee.entries()]
+          .sort((a, b) => b[1].hours - a[1].hours)
+          .map(([member, stat]) => ({
+            cells: { member, count: stat.count, hours: hrs(stat.hours) },
+          })),
+      },
+      {
+        kind: 'task_list',
+        title: 'Danh sách bản nháp đang mở',
+        items: items.slice(0, 25),
+      },
+    ];
+
+    return {
+      source: {
+        endpoint: 'GET /ai/sessions/:id/proposals',
+        params: { sessionId: ctx.sessionId },
+        rowCount: openCount,
+      },
+      blocks,
     };
   }
 }

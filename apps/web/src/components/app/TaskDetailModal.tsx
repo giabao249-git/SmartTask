@@ -42,9 +42,11 @@ import { UserAvatar } from "@/components/app/UserAvatar";
 import { PriorityBadge } from "@/components/app/PriorityBadge";
 import { api, describeError, isApiError } from "@/lib/api";
 
-import type { ProjectDetail, TaskDetail, TaskListItem, TaskPriority } from "@/lib/types";
+import type { AssignmentImpactResult, ProjectDetail, TaskDetail, TaskListItem, TaskPriority } from "@/lib/types";
 import { sprintStatusLabel } from "@/lib/status";
 import { useSprints } from "@/lib/hooks/queries";
+import { useCheckAssignment, useProjectWorkload } from "@/lib/hooks/analytics";
+import { BurnoutAssignDialog } from "./BurnoutAssignDialog";
 import { TaskTypeBadge } from "./TaskTypeBadge";
 import { DerivedBugs, OriginPicker, ReviewCard, WorklogPanel } from "./TaskWorklog";
 import { AssigneePicker, LabelPicker, SkillPicker } from "./TaskFieldPickers";
@@ -83,7 +85,7 @@ export function TaskDetailModal({ taskId, project, open, onOpenChange, onOpenFul
   const q = useTask(open ? taskId : null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100vw-1rem)] sm:w-[calc(100vw-2.5rem)] sm:max-w-4xl lg:max-w-5xl p-0 flex flex-col max-h-[92vh] sm:max-h-[88vh] rounded-xl overflow-hidden gap-0 shadow-2xl border-border/80">
+      <DialogContent className="w-[calc(100dvw-1rem)] sm:w-[calc(100dvw-2.5rem)] sm:max-w-4xl lg:max-w-5xl p-0 flex flex-col max-h-[92dvh] sm:max-h-[88dvh] rounded-xl overflow-hidden gap-0 shadow-2xl border-border/80">
         {q.isPending || !taskId ? (
           <div className="p-6 space-y-5">
             <div className="flex items-center gap-2">
@@ -155,6 +157,27 @@ export function TaskDetailBody({
   const qc = useQueryClient();
   const m = useTaskMutations(project.id);
   const sprints = useSprints(project.id);
+  const workload = useProjectWorkload(project.id, 1);
+  const checkAssignment = useCheckAssignment(project.id);
+  const [burnoutModal, setBurnoutModal] = React.useState<{
+    impact: AssignmentImpactResult;
+    pendingUserIds: string[];
+    addedIds: string[];
+  } | null>(null);
+  const workloadByUser = React.useMemo(() => {
+    const map: Record<string, { utilization: number; level: string; riskLabel?: string }> = {};
+    for (const u of workload.data?.users ?? []) {
+      const w0 = u.weeks[0];
+      if (w0) {
+        map[u.userId] = {
+          utilization: w0.utilization,
+          level: w0.level,
+          riskLabel: w0.riskLabel,
+        };
+      }
+    }
+    return map;
+  }, [workload.data]);
   const [title, setTitle] = React.useState(task.title);
   const [description, setDescription] = React.useState(task.description ?? "");
   const [estimateDraft, setEstimateDraft] = React.useState(task.estimateHours == null ? "" : String(task.estimateHours));
@@ -392,11 +415,11 @@ export function TaskDetailBody({
         </DescWrap>
       </HeaderWrap>
 
-      {/* Thân cuộn dọc đơn luồng chuẩn Jira/Linear: Thoáng đãng, không co cụm, tối ưu cho Panel lẫn Modal */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4 text-xs">
+      {/* Thân cuộn dọc đơn luồng chuẩn Jira/Linear: dùng @container để tự co giãn theo độ rộng thực của Panel/Modal */}
+      <div className="@container flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 text-xs">
         {/* KHỐI 1: Thuộc tính công việc gọn gàng (Quick Properties) */}
-        <div className="rounded-xl border border-border/70 bg-card/70 p-3 sm:p-4 shadow-2xs space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div className="rounded-xl border border-border/70 bg-card/70 p-3 sm:p-4 shadow-2xs space-y-3 overflow-hidden">
+          <div className="grid grid-cols-1 @[540px]:grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
             {/* Trạng thái */}
             <PropRow label="Trạng thái" saving={isSaving("column")}>
               <Select
@@ -445,16 +468,48 @@ export function TaskDetailBody({
             </PropRow>
 
             {/* Người làm */}
-            <PropRow label="Người làm" saving={isSaving("assignees")}>
+            <PropRow label="Người làm" saving={isSaving("assignees") || checkAssignment.isPending}>
               <AssigneePicker
                 value={task.assignees.map((a) => a.id)}
                 members={project.members}
-                disabled={!project.canEdit || isSaving("assignees")}
-                onChange={(userIds) =>
-                  enqueue("assignees", "Đổi người thực hiện", (version) =>
-                    m.assignees.mutateAsync({ id: task.id, version, userIds })
-                  )
-                }
+                workloadByUser={workloadByUser}
+                disabled={!project.canEdit || isSaving("assignees") || checkAssignment.isPending}
+                onChange={(userIds) => {
+                  const prevIds = new Set(task.assignees.map((a) => a.id));
+                  const addedIds = userIds.filter((id) => !prevIds.has(id));
+                  const commit = (finalIds: string[]) =>
+                    enqueue("assignees", "Đổi người thực hiện", (version) =>
+                      m.assignees
+                        .mutateAsync({ id: task.id, version, userIds: finalIds })
+                        .then((updated) => {
+                          void qc.invalidateQueries({ queryKey: ["projects", project.id, "workload"] });
+                          return updated;
+                        }),
+                    );
+                  if (!addedIds.length) {
+                    commit(userIds);
+                    return;
+                  }
+                  void checkAssignment
+                    .mutateAsync({
+                      assigneeIds: addedIds,
+                      taskId: task.id,
+                      estimateHours: task.estimateHours ?? undefined,
+                      difficulty: task.difficulty,
+                      requiredSkills: task.requiredSkills.map((s) => ({
+                        skillId: s.id,
+                        minLevel: s.minLevel,
+                      })),
+                    })
+                    .then((impact) => {
+                      if (impact.hasWarning) {
+                        setBurnoutModal({ impact, pendingUserIds: userIds, addedIds });
+                      } else {
+                        commit(userIds);
+                      }
+                    })
+                    .catch(() => commit(userIds));
+                }}
               />
             </PropRow>
 
@@ -491,7 +546,7 @@ export function TaskDetailBody({
 
             {/* Ưu tiên & Gấp */}
             <PropRow label="Ưu tiên" saving={isSaving("priority") || isSaving("isUrgent")}>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <Select
                   value={task.priority}
                   disabled={!project.canEdit || isSaving("priority")}
@@ -536,7 +591,7 @@ export function TaskDetailBody({
                   const next = e.target.value || null;
                   if (next !== (task.dueDate ? task.dueDate.slice(0, 10) : null)) patch({ dueDate: next }, "Đổi hạn chót");
                 }}
-                className={cn("h-8 text-xs bg-background/80 px-2", isOverdue && "border-destructive/60 text-destructive font-medium")}
+                className={cn("h-8 text-xs bg-background/80 px-2 min-w-0", isOverdue && "border-destructive/60 text-destructive font-medium")}
               />
             </PropRow>
 
@@ -555,7 +610,7 @@ export function TaskDetailBody({
 
           {/* Dòng bổ trợ: Ngày bắt đầu & Giờ ước lượng */}
           {(task.startDate || task.estimateHours != null || project.canEdit) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border/40">
+            <div className="grid grid-cols-1 @[540px]:grid-cols-2 gap-x-4 gap-y-2.5 pt-2.5 border-t border-border/40">
               <PropRow label="Bắt đầu" saving={isSaving("startDate")}>
                 <Input
                   type="date"
@@ -565,7 +620,7 @@ export function TaskDetailBody({
                     const next = e.target.value || null;
                     if (next !== (task.startDate ? task.startDate.slice(0, 10) : null)) patch({ startDate: next }, "Đổi ngày bắt đầu");
                   }}
-                  className="h-8 text-xs bg-background/80 px-2"
+                  className="h-8 text-xs bg-background/80 px-2 min-w-0"
                 />
               </PropRow>
 
@@ -954,6 +1009,52 @@ export function TaskDetailBody({
           </Tabs>
         </div>
       </div>
+
+      <BurnoutAssignDialog
+        open={!!burnoutModal}
+        onOpenChange={(o) => {
+          if (!o) setBurnoutModal(null);
+        }}
+        impact={burnoutModal?.impact ?? null}
+        taskLabel={`${task.key} · ${task.title}`}
+        busy={isSaving("assignees")}
+        onReallocate={(cand) => {
+          if (!burnoutModal) return;
+          const warnedSet = new Set(
+            burnoutModal.impact.targets
+              .filter((t) => t.isWarning || t.isBurnout)
+              .map((t) => t.userId),
+          );
+          const nextIds = Array.from(
+            new Set([
+              ...burnoutModal.pendingUserIds.filter((id) => !warnedSet.has(id)),
+              cand.userId,
+            ]),
+          );
+          setBurnoutModal(null);
+          enqueue("assignees", `Tái phân bổ sang ${cand.shortName ?? cand.fullName}`, (version) =>
+            m.assignees
+              .mutateAsync({ id: task.id, version, userIds: nextIds })
+              .then((updated) => {
+                void qc.invalidateQueries({ queryKey: ["projects", project.id, "workload"] });
+                return updated;
+              }),
+          );
+        }}
+        onProceedAnyway={() => {
+          if (!burnoutModal) return;
+          const ids = burnoutModal.pendingUserIds;
+          setBurnoutModal(null);
+          enqueue("assignees", "Đổi người thực hiện", (version) =>
+            m.assignees
+              .mutateAsync({ id: task.id, version, userIds: ids })
+              .then((updated) => {
+                void qc.invalidateQueries({ queryKey: ["projects", project.id, "workload"] });
+                return updated;
+              }),
+          );
+        }}
+      />
     </>
   );
 }
@@ -961,12 +1062,12 @@ export function TaskDetailBody({
 /** Một dòng thuộc tính ngang: nhãn bên trái, control bên phải. */
 function PropRow({ label, saving, children }: { label: string; saving?: boolean; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-2">
+    <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
       <label className="text-[11px] font-medium text-muted-foreground inline-flex items-center gap-1 truncate">
         {label}
         {saving && <Loader2 className="h-3 w-3 animate-spin shrink-0" />}
       </label>
-      <div className="min-w-0">{children}</div>
+      <div className="min-w-0 w-full">{children}</div>
     </div>
   );
 }
@@ -1216,10 +1317,10 @@ function DependencyPicker({
           variant="outline"
           size="sm"
           disabled={disabled}
-          className="min-h-8 h-auto py-1 px-2.5 w-full justify-start gap-1 text-xs font-normal flex-wrap bg-background/80 hover:bg-background"
+          className="min-h-8 h-auto py-1 px-2.5 w-full min-w-0 overflow-hidden justify-start gap-1 text-xs font-normal flex-wrap bg-background/80 hover:bg-background"
         >
           {value.length === 0 ? (
-            <span className="text-muted-foreground">Không phụ thuộc</span>
+            <span className="text-muted-foreground truncate">Không phụ thuộc</span>
           ) : (
             value.map((id) => (
               <Badge key={id} variant="outline" className="text-[10px] px-1.5 py-0 font-mono font-normal bg-background">

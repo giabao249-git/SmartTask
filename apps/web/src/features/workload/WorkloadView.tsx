@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Info, RefreshCw, Scale, Users2 } from "lucide-react";
+import { AlertTriangle, Flame, Gauge, Info, RefreshCw, Scale, Users2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -61,6 +61,13 @@ export function WorkloadView() {
     ).length;
   }, [wl.data]);
 
+  const burnoutRiskCount = React.useMemo(() => {
+    if (!wl.data?.users) return 0;
+    return wl.data.users.filter((u) =>
+      u.weeks.some((w) => w.riskLabel === "BURNOUT_RISK" || w.riskScore >= 70)
+    ).length;
+  }, [wl.data]);
+
   // Lắng nghe cập nhật tải và phân bổ thời gian thực từ Socket.IO
   useBoardRealtime(project.id, {
     view: "workload",
@@ -111,6 +118,87 @@ export function WorkloadView() {
         </div>
       </div>
 
+      {/* Thanh KPI Bước 3: Cảnh báo Burnout · Nhân sự quá tải · Chỉ số lệch giờ (MAPE) */}
+      {wl.data && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div
+            className={cn(
+              "rounded-xl border p-3.5 flex items-center justify-between gap-3 bg-card",
+              burnoutRiskCount > 0 ? "border-destructive/50 bg-destructive/5" : "border-border/80",
+            )}
+          >
+            <div className="space-y-0.5">
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <Flame className={cn("h-3.5 w-3.5", burnoutRiskCount > 0 ? "text-destructive" : "text-muted-foreground")} />
+                <span>Cảnh báo Burnout</span>
+              </div>
+              <div className={cn("text-lg font-bold tabular-nums", burnoutRiskCount > 0 ? "text-destructive" : "text-foreground")}>
+                {burnoutRiskCount} nhân sự
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                {burnoutRiskCount > 0 ? "Cần tái phân bổ công việc ngay" : "Chưa ghi nhận nguy cơ Burnout"}
+              </div>
+            </div>
+            {burnoutRiskCount > 0 && project.canManage && !rebalanceOpen && (
+              <Button size="sm" variant="destructive" className="h-7 text-xs shrink-0" onClick={() => setRebalanceOpen(true)}>
+                Tái phân bổ
+              </Button>
+            )}
+          </div>
+
+          <div
+            className={cn(
+              "rounded-xl border p-3.5 flex items-center justify-between gap-3 bg-card",
+              overloadedCount > 0 ? "border-warning/50 bg-warning/5" : "border-border/80",
+            )}
+          >
+            <div className="space-y-0.5">
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <AlertTriangle className={cn("h-3.5 w-3.5", overloadedCount > 0 ? "text-warning" : "text-muted-foreground")} />
+                <span>Vượt ngưỡng tải ({pct(wl.data.thresholds.overload)})</span>
+              </div>
+              <div className="text-lg font-bold tabular-nums text-foreground">
+                {overloadedCount}/{wl.data.users.length} thành viên
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                Chênh lệch tải nhóm: {pct(wl.data.spread)}
+              </div>
+            </div>
+          </div>
+
+          <div
+            className="rounded-xl border border-border/80 p-3.5 flex items-center justify-between gap-3 bg-card"
+            title="MAPE = (1/n) × Σ |Actual − Estimated| / Actual × 100%"
+          >
+            <div className="space-y-0.5">
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                <Gauge className="h-3.5 w-3.5 text-info" />
+                <span>Chỉ số lệch giờ (MAPE)</span>
+              </div>
+              <div
+                className={cn(
+                  "text-lg font-bold tabular-nums",
+                  wl.data.mape?.value == null
+                    ? "text-muted-foreground"
+                    : wl.data.mape.value > 30
+                      ? "text-destructive"
+                      : wl.data.mape.value > 15
+                        ? "text-warning"
+                        : "text-success",
+                )}
+              >
+                {wl.data.mape?.value != null ? `${vn(wl.data.mape.value, 1)}%` : "—"}
+              </div>
+              <div className="text-[11px] text-muted-foreground tabular-nums">
+                {wl.data.mape?.sampleSize
+                  ? `Trên ${wl.data.mape.sampleSize} việc xong (${vn(wl.data.mape.totalEstimatedHours)}h ước / ${vn(wl.data.mape.totalActualHours)}h thực)`
+                  : "Chưa có việc hoàn thành có giờ thực tế"}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {wl.isPending ? (
         <Skeleton className="h-64 w-full" />
       ) : wl.isError ? (
@@ -121,12 +209,26 @@ export function WorkloadView() {
         <div className={cn("grid gap-6 items-start", rebalanceOpen ? "grid-cols-1 lg:grid-cols-12" : "grid-cols-1")}>
           <div className={cn("space-y-6", rebalanceOpen && "lg:col-span-7")}>
             <Card className="border-border/80">
-              <CardHeader className="p-4 pb-2 flex-row items-center justify-between space-y-0">
+              <CardHeader className="p-4 pb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 space-y-0">
                 <div>
                   <CardTitle className="text-sm">Mức sử dụng 4 tuần tới</CardTitle>
                   <CardDescription className="text-xs">
-                    Ngưỡng: cao {pct(wl.data.thresholds.high)} · đầy {pct(wl.data.thresholds.full)} · quá tải {pct(wl.data.thresholds.overload)} · chênh lệch tải trong nhóm {pct(wl.data.spread)}
+                    Chênh lệch tải trong nhóm {pct(wl.data.spread)} · Bấm một ô để xem chi tiết việc &amp; nguy cơ burnout
                   </CardDescription>
+                </div>
+                <div className="flex items-center gap-3 flex-wrap text-[11px] text-muted-foreground" aria-label="Chú thích màu mức sử dụng">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded-xs border border-success/40 bg-success/15 inline-block shrink-0" />
+                    <span>Ổn định (&lt; {pct(wl.data.thresholds.high)})</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded-xs border border-warning/50 bg-warning/15 inline-block shrink-0" />
+                    <span>Cao / Đầy ({pct(wl.data.thresholds.high)}–&lt;{pct(wl.data.thresholds.overload)})</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded-xs border border-destructive/50 bg-destructive/15 inline-block shrink-0" />
+                    <span>Quá tải (≥ {pct(wl.data.thresholds.overload)})</span>
+                  </span>
                 </div>
               </CardHeader>
               <CardContent className="p-0 sm:p-4 sm:pt-0 overflow-x-auto">
@@ -139,6 +241,9 @@ export function WorkloadView() {
                           Tuần {fmtWeek(w.weekStart)}
                         </TableHead>
                       ))}
+                      <TableHead className="text-xs text-center whitespace-nowrap" title="Độ lệch ước lượng MAPE (%)">
+                        MAPE
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -158,17 +263,37 @@ export function WorkloadView() {
                             <Button
                               variant="ghost"
                               onClick={() => setDetail({ userId: u.userId, week: w.weekStart })}
-                              className={cn("w-full h-auto flex flex-col items-center gap-0.5 py-1.5 rounded-md border font-normal", levelBg(w.level))}
+                              className={cn(
+                                "w-full min-h-[54px] h-auto flex flex-col items-center justify-center gap-0.5 py-2 rounded-md border font-normal transition-colors",
+                                levelBg(w.level),
+                              )}
+                              title={`${u.fullName} · Tuần ${fmtWeek(w.weekStart)}: ${pct(w.utilization)} (${workloadLevelLabel(w.level)})${w.riskLabel === "BURNOUT_RISK" || w.riskScore >= 70 ? ` · Nguy cơ burnout ${w.riskScore}/100` : ""}`}
                               aria-label={`${u.fullName} tuần ${fmtWeek(w.weekStart)}: ${pct(w.utilization)}, ${workloadLevelLabel(w.level)}`}
                             >
                               <span className="text-sm font-semibold tabular-nums text-foreground">{pct(w.utilization)}</span>
                               <span className="text-[11px] tabular-nums text-muted-foreground">
                                 {vn(w.effLoadHours)} / {hrs(w.effCapacityHours)}
                               </span>
-                              {w.level !== "NORMAL" && <WorkloadBadge level={w.level} className="text-[10px] px-1.5 py-0" />}
                             </Button>
                           </TableCell>
                         ))}
+                        <TableCell className="text-center text-xs tabular-nums">
+                          {u.mape != null ? (
+                            <div className="flex flex-col items-center">
+                              <span
+                                className={cn(
+                                  "font-semibold",
+                                  u.mape > 30 ? "text-destructive" : u.mape > 15 ? "text-warning" : "text-success",
+                                )}
+                              >
+                                {vn(u.mape, 1)}%
+                              </span>
+                              <span className="text-[10px] text-muted-foreground">n={u.mapeSampleSize ?? 0}</span>
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -245,7 +370,7 @@ function WeekDetail({ userId, week, name }: { userId: string; week: string; name
         </div>
       ) : (
         <div className="mt-4 space-y-4 text-xs">
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <Stat label="Mức sử dụng" value={`${pct(q.data.utilization)} · ${workloadLevelLabel(q.data.level)}`} variant={levelToVariant(q.data.level)} />
             <Stat label="Giờ việc (hiệu dụng)" value={hrs(q.data.effLoadHours)} />
             <Stat label="Giờ làm được" value={hrs(q.data.effCapacityHours)} />
@@ -262,13 +387,14 @@ function WeekDetail({ userId, week, name }: { userId: string; week: string; name
               ))}
             </div>
           )}
+          <div className="overflow-x-auto -mx-1 px-1">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead className="text-xs">Việc</TableHead>
-                <TableHead className="text-xs text-right">Phần trong tuần</TableHead>
-                <TableHead className="text-xs text-right">Giờ</TableHead>
-                <TableHead className="text-xs text-right">Hiệu dụng</TableHead>
+                <TableHead className="text-xs text-right whitespace-nowrap">Phần trong tuần</TableHead>
+                <TableHead className="text-xs text-right whitespace-nowrap">Giờ</TableHead>
+                <TableHead className="text-xs text-right whitespace-nowrap">Hiệu dụng</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -288,6 +414,7 @@ function WeekDetail({ userId, week, name }: { userId: string; week: string; name
               ))}
             </TableBody>
           </Table>
+          </div>
         </div>
       )}
     </>

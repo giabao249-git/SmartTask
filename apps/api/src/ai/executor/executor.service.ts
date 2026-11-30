@@ -202,63 +202,92 @@ export class ExecutorService {
     return { applied: created, assigneeIds: [...assigneeIds] };
   }
 
-  /** Đề xuất sửa task thật: `TasksService.update` (kèm version sống) + `setAssignees` khi patch có người. */
+  /** Đề xuất sửa 1 hoặc nhiều task thật: `TasksService.update` + `move` (status) + `setAssignees` + `createSubtask`. */
   private async updateTask(
     action: UpdateTaskDraft,
     resolution: DecomposeResolution,
     userId: string,
   ): Promise<ExecuteResult> {
-    const draftKey = action.draftKey!;
-    const r = resolution.tasks[draftKey];
-    if (!r?.taskId)
-      throw new Error(`Thiếu taskId đã đối chiếu cho ${draftKey}`);
-    const p = action.patch;
-    const current = await this.prisma.task.findUniqueOrThrow({
-      where: { id: r.taskId },
-      select: { version: true },
-    });
-    let version = current.version;
-    const fields = {
-      ...(p.title !== undefined ? { title: p.title } : {}),
-      ...(p.description !== undefined ? { description: p.description } : {}),
-      ...(p.taskType !== undefined ? { type: p.taskType } : {}),
-      ...(p.priority !== undefined ? { priority: p.priority } : {}),
-      ...(p.difficulty !== undefined ? { difficulty: p.difficulty } : {}),
-      ...(p.estimateHours !== undefined
-        ? { estimateHours: p.estimateHours }
-        : {}),
-      ...(p.start !== undefined ? { startDate: p.start } : {}),
-      ...(p.due !== undefined ? { dueDate: p.due } : {}),
-      ...(r.sprintId !== undefined ? { sprintId: r.sprintId } : {}),
-    };
-    let key = '';
-    if (Object.keys(fields).length) {
-      const t = await this.tasks.update(userId, r.taskId, {
-        version,
-        ...fields,
+    const entries: Array<{ draftKey: string; patch: UpdateTaskDraft['patch'] }> =
+      action.updates?.length
+        ? action.updates.map((u) => ({
+            draftKey: u.draftKey!,
+            patch: u.patch,
+          }))
+        : [{ draftKey: action.draftKey!, patch: action.patch ?? {} }];
+
+    const applied: AppliedItem[] = [];
+    const assigneeIds = new Set<string>();
+
+    for (const entry of entries) {
+      const r = resolution.tasks[entry.draftKey];
+      if (!r?.taskId)
+        throw new Error(`Thiếu taskId đã đối chiếu cho ${entry.draftKey}`);
+      const p = entry.patch;
+      const current = await this.prisma.task.findUniqueOrThrow({
+        where: { id: r.taskId },
+        select: { version: true, columnId: true },
       });
-      version = t.version;
-      key = t.key;
+      let version = current.version;
+      const fields = {
+        ...(p.title !== undefined ? { title: p.title } : {}),
+        ...(p.description !== undefined ? { description: p.description } : {}),
+        ...(p.taskType !== undefined ? { type: p.taskType } : {}),
+        ...(p.priority !== undefined ? { priority: p.priority } : {}),
+        ...(p.difficulty !== undefined ? { difficulty: p.difficulty } : {}),
+        ...(p.estimateHours !== undefined
+          ? { estimateHours: p.estimateHours }
+          : {}),
+        ...(p.start !== undefined ? { startDate: p.start } : {}),
+        ...(p.due !== undefined ? { dueDate: p.due } : {}),
+        ...(r.sprintId !== undefined ? { sprintId: r.sprintId } : {}),
+      };
+      let key = '';
+      if (Object.keys(fields).length) {
+        const t = await this.tasks.update(userId, r.taskId, {
+          version,
+          ...fields,
+        });
+        version = t.version;
+        key = t.key;
+      }
+      if (r.columnId && r.columnId !== current.columnId) {
+        const moved = await this.tasks.move(userId, r.taskId, {
+          version,
+          columnId: r.columnId,
+        });
+        version = moved.version;
+        key = moved.key;
+      }
+      if (p.suggestedAssignee !== undefined) {
+        const t = await this.tasks.setAssignees(
+          userId,
+          r.taskId,
+          { version, userIds: r.assigneeId ? [r.assigneeId] : [] },
+          TaskSource.AI,
+        );
+        version = t.version;
+        key = t.key;
+        if (r.assigneeId) assigneeIds.add(r.assigneeId);
+      }
+      if (p.subtasks?.length) {
+        for (const s of p.subtasks) {
+          await this.tasks.createSubtask(userId, r.taskId, {
+            title: s.title,
+            estimateHours: s.estimateHours,
+          });
+        }
+      }
+      if (!key) {
+        const t = await this.tasks.get(userId, r.taskId);
+        key = t.key;
+      }
+      applied.push({ draftKey: entry.draftKey, taskId: r.taskId, key });
     }
-    const assigneeIds: string[] = [];
-    if (p.suggestedAssignee !== undefined) {
-      const t = await this.tasks.setAssignees(
-        userId,
-        r.taskId,
-        { version, userIds: r.assigneeId ? [r.assigneeId] : [] },
-        TaskSource.AI,
-      );
-      key = t.key;
-      if (r.assigneeId) assigneeIds.push(r.assigneeId);
-    }
-    if (!key) {
-      const t = await this.tasks.get(userId, r.taskId);
-      key = t.key;
-    }
-    return { applied: [{ draftKey, taskId: r.taskId, key }], assigneeIds };
+    return { applied, assigneeIds: [...assigneeIds] };
   }
 
-  /** ASSIGN/REBALANCE: mỗi item = một `setAssignees` (thay toàn bộ bằng người LLM chọn, PM đã duyệt). */
+  /** ASSIGN/REBALANCE: mỗi item = một `setAssignees`; nếu là REBALANCE trên task nhiều người, chỉ thay đúng `from` → `to`. */
   private async assign(
     items: { draftKey: string; start?: string; due?: string }[],
     resolution: DecomposeResolution,
@@ -272,7 +301,10 @@ export class ExecutorService {
         throw new Error(`Thiếu task/người đã đối chiếu cho ${it.draftKey}`);
       const current = await this.prisma.task.findUniqueOrThrow({
         where: { id: r.taskId },
-        select: { version: true },
+        select: {
+          version: true,
+          assignees: { select: { userId: true } },
+        },
       });
       let version = current.version;
       if (it.start || it.due) {
@@ -283,10 +315,19 @@ export class ExecutorService {
         });
         version = t.version;
       }
+      let nextUserIds = [r.assigneeId];
+      if (r.fromUserId && current.assignees.length > 1) {
+        nextUserIds = [
+          ...new Set(
+            current.assignees
+              .map((a) => (a.userId === r.fromUserId ? r.assigneeId! : a.userId)),
+          ),
+        ];
+      }
       const t = await this.tasks.setAssignees(
         userId,
         r.taskId,
-        { version, userIds: [r.assigneeId] },
+        { version, userIds: nextUserIds },
         TaskSource.AI,
       );
       assigneeIds.add(r.assigneeId);

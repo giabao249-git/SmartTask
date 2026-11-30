@@ -291,7 +291,18 @@ export async function downloadAttachment(id: string): Promise<string> {
 }
 
 export interface TaskSocketPayload {
-  task?: { id: string; version: number; assigneeIds?: string[] };
+  task?: {
+    id: string;
+    version: number;
+    columnId?: string;
+    position?: number;
+    progress?: number;
+    remainingHours?: number | null;
+    completedAt?: string | null;
+    startedAt?: string | null;
+    sprintId?: string | null;
+    assigneeIds?: string[];
+  };
   taskId?: string;
   version?: number;
   actorId?: string;
@@ -313,8 +324,8 @@ export interface UseBoardRealtimeOptions {
 
 /**
  * Vào phòng dự án và nghe task:* / comment:* / sprint:* / workload:* / presence:* (docs 11 §4).
- * Payload socket là bản rút gọn nên dùng để kích hoạt làm mới REST (gộp 300 ms).
- * Tự động đồng bộ presence và các thay đổi giữa tất cả chế độ xem.
+ * Vá thẳng cache cho sự kiện kéo thả/cập nhật để màn hình khác đổi tức thì (< 50 ms), đồng thời
+ * làm mới nhẹ qua REST (gộp 180 ms) để đồng bộ đủ các trường liên kết.
  */
 export function useBoardRealtime(projectId: string, opts: UseBoardRealtimeOptions = {}) {
   const qc = useQueryClient();
@@ -334,12 +345,40 @@ export function useBoardRealtime(projectId: string, opts: UseBoardRealtimeOption
     let timer: ReturnType<typeof setTimeout> | null = null;
     const refetch = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => void qc.invalidateQueries({ queryKey: taskKeys.list(projectId) }), 300);
+      timer = setTimeout(() => void qc.invalidateQueries({ queryKey: taskKeys.list(projectId) }), 180);
     };
 
     const onTask = (ev: string) => (p: TaskSocketPayload) => {
       const id = p.task?.id ?? p.taskId;
       if (p.actorId && p.actorId === selfId) return;
+      // Vá tức thì vị trí cột / trạng thái vào cache để màn hình PM đổi ngay không trễ
+      if (id && ev === "task:deleted") {
+        qc.setQueriesData<TaskListResponse>({ queryKey: taskKeys.list(projectId) }, (cur) =>
+          cur ? { ...cur, items: cur.items.filter((t) => t.id !== id) } : cur,
+        );
+      } else if (id && p.task && (ev === "task:moved" || ev === "task:updated")) {
+        const patch = p.task;
+        qc.setQueriesData<TaskListResponse>({ queryKey: taskKeys.list(projectId) }, (cur) => {
+          if (!cur) return cur;
+          let changed = false;
+          const items = cur.items.map((t) => {
+            if (t.id !== id) return t;
+            changed = true;
+            return {
+              ...t,
+              version: patch.version ?? t.version,
+              ...(patch.columnId !== undefined ? { columnId: patch.columnId } : {}),
+              ...(patch.position !== undefined ? { position: patch.position } : {}),
+              ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
+              ...(patch.remainingHours !== undefined ? { remainingHours: patch.remainingHours } : {}),
+              ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
+              ...(patch.startedAt !== undefined ? { startedAt: patch.startedAt } : {}),
+              ...(patch.sprintId !== undefined ? { sprintId: patch.sprintId } : {}),
+            };
+          });
+          return changed ? { ...cur, items } : cur;
+        });
+      }
       refetch();
       if (id) void qc.invalidateQueries({ queryKey: taskKeys.detail(id) });
       handler.current?.(ev, p);

@@ -282,6 +282,7 @@ export function riskFactorLabel(key: string): string {
     (
       {
         utilization: "Mức sử dụng",
+        acuteOverload: "Quá tải cấp tính",
         overtime: "Làm thêm giờ",
         consecutiveHigh: "Nhiều tuần liên tiếp cao tải",
         earTrend: "Đang chậm dần so với chính mình",

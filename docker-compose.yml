@@ -14,7 +14,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-smarttask}
       TZ: Asia/Ho_Chi_Minh
     ports:
-      - "${POSTGRES_PORT:-5434}:5432"
+      - "${POSTGRES_PORT:-5439}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/init:/docker-entrypoint-initdb.d:ro

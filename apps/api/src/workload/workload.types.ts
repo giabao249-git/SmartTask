@@ -37,6 +37,8 @@ export interface UserWorkload {
   fullName: string;
   shortName: string | null;
   avatarUrl: string | null;
+  mape: number | null;
+  mapeSampleSize: number;
   weeks: WeekLoad[];
 }
 
@@ -47,4 +49,48 @@ export interface DayFree {
   plannedHours: number;
   focusBlocks: number;
   isWorkday: boolean;
+}
+
+export interface AssignmentTargetImpact {
+  userId: string;
+  fullName: string;
+  shortName: string | null;
+  avatarUrl: string | null;
+  utilizationBefore: number;
+  utilizationAfter: number;
+  levelBefore: WorkloadLevel;
+  levelAfter: WorkloadLevel;
+  burnoutScoreBefore: number;
+  burnoutScoreAfter: number;
+  burnoutLabelBefore: 'NORMAL' | 'WATCH' | 'BURNOUT_RISK';
+  burnoutLabelAfter: 'NORMAL' | 'WATCH' | 'BURNOUT_RISK';
+  effLoadBefore: number;
+  effLoadAfter: number;
+  effCapacityHours: number;
+  addedHoursEff: number;
+  isWarning: boolean;
+  isBurnout: boolean;
+  reason: string;
+}
+
+export interface ReallocationCandidate {
+  userId: string;
+  fullName: string;
+  shortName: string | null;
+  avatarUrl: string | null;
+  utilizationBefore: number;
+  utilizationAfter: number;
+  levelAfter: WorkloadLevel;
+  burnoutScoreAfter: number;
+  skillMatchPct: number;
+  matchedSkills: string[];
+  reason: string;
+}
+
+export interface AssignmentImpactResult {
+  hasWarning: boolean;
+  hasBurnoutRisk: boolean;
+  thresholds: { high: number; full: number; overload: number };
+  targets: AssignmentTargetImpact[];
+  suggestions: ReallocationCandidate[];
 }

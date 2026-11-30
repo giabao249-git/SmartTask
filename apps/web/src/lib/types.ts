@@ -119,6 +119,7 @@ export interface ProposalItem {
   dependsOn?: string[];
   start?: string | null;
   due?: string | null;
+  sprint?: string | null;
   skills?: string[];
   extra?: string;
   status: DraftItemStatus;
@@ -228,6 +229,11 @@ export interface ChatTurnResponse {
   userMessageId: string;
   action: StructuredAction;
   validation: ValidationResult | null;
+  batchMeta?: {
+    appliedKeys: string[];
+    skipped: string[];
+    summaries: string[];
+  } | null;
   proposals: ProposalView[];
   usage: TurnUsage;
 }
@@ -608,6 +614,57 @@ export interface SuggestItem {
 // ── Dashboard / workload / kỹ năng / dự báo (docs 11 §3.4, 3.5, 3.9; số do backend tính) ──
 export type WorkloadLevelApi = "NORMAL" | "HIGH" | "FULL" | "OVERLOAD";
 
+export interface MapeSummaryView {
+  value: number | null;
+  sampleSize: number;
+  totalEstimatedHours: number;
+  totalActualHours: number;
+}
+
+export interface AssignmentTargetImpact {
+  userId: string;
+  fullName: string;
+  shortName: string | null;
+  avatarUrl: string | null;
+  utilizationBefore: number;
+  utilizationAfter: number;
+  levelBefore: WorkloadLevelApi;
+  levelAfter: WorkloadLevelApi;
+  burnoutScoreBefore: number;
+  burnoutScoreAfter: number;
+  burnoutLabelBefore: "NORMAL" | "WATCH" | "BURNOUT_RISK";
+  burnoutLabelAfter: "NORMAL" | "WATCH" | "BURNOUT_RISK";
+  effLoadBefore: number;
+  effLoadAfter: number;
+  effCapacityHours: number;
+  addedHoursEff: number;
+  isWarning: boolean;
+  isBurnout: boolean;
+  reason: string;
+}
+
+export interface ReallocationCandidate {
+  userId: string;
+  fullName: string;
+  shortName: string | null;
+  avatarUrl: string | null;
+  utilizationBefore: number;
+  utilizationAfter: number;
+  levelAfter: WorkloadLevelApi;
+  burnoutScoreAfter: number;
+  skillMatchPct: number;
+  matchedSkills: string[];
+  reason: string;
+}
+
+export interface AssignmentImpactResult {
+  hasWarning: boolean;
+  hasBurnoutRisk: boolean;
+  thresholds: { high: number; full: number; overload: number };
+  targets: AssignmentTargetImpact[];
+  suggestions: ReallocationCandidate[];
+}
+
 export interface DashboardView {
   counts: { total: number; done: number; open: number; overdue: number; unassigned: number };
   byStatus: { columnId: string; name: string; statusKey: string; count: number }[];
@@ -615,6 +672,7 @@ export interface DashboardView {
   workloadWeek: { userId: string; fullName: string; shortName: string | null; avatarUrl: string | null; utilization: number; level: WorkloadLevelApi; riskScore: number; effLoadHours: number; effCapacityHours: number }[];
   openAlerts: { id: string; userId: string; kind: string; weekStart: string; riskScore: number; user: { fullName: string } }[];
   burndownMini: { sprintId: string; name: string; startDate: string; endDate: string; scopeInitial: number | null; lastSnapshot: { date: string; remaining: number; scope: number } | null } | null;
+  mape?: MapeSummaryView;
 }
 
 export interface WeekLoadView {
@@ -636,9 +694,10 @@ export interface WeekLoadView {
 }
 
 export interface WorkloadView {
-  users: { userId: string; fullName: string; shortName: string | null; avatarUrl: string | null; weeks: WeekLoadView[] }[];
+  users: { userId: string; fullName: string; shortName: string | null; avatarUrl: string | null; weeks: WeekLoadView[]; mape?: number | null; mapeSampleSize?: number }[];
   spread: number;
   thresholds: { high: number; full: number; overload: number };
+  mape?: MapeSummaryView;
 }
 
 export interface CapacityTableView {
@@ -949,6 +1008,8 @@ export interface MemberProfileView {
     onTimeRate: number | null;
     avgRating: number | null;
     ear: number;
+    mape?: number | null;
+    mapeSampleSize?: number;
     reopenCount: number;
     overdueOpen: number;
     openTasks: number;

@@ -38,10 +38,23 @@ export function makeResolver(
     },
     user(code) {
       if (!code) return null;
-      const id = users[code];
-      if (!id) return null;
-      const m = byId.get(id);
-      return { id, name: m ? (m.shortName ?? m.fullName) : "(ngoài dự án)" };
+      const trimmed = code.trim();
+      const id = users[trimmed];
+      if (id) {
+        const m = byId.get(id);
+        return { id, name: m ? (m.shortName ?? m.fullName) : "(ngoài dự án)" };
+      }
+      // Fallback: nhận trực tiếp userId hoặc tên thành viên nếu proposal cũ thiếu codeMap
+      const direct = byId.get(trimmed);
+      if (direct) return { id: direct.id, name: direct.shortName ?? direct.fullName };
+      const low = trimmed.toLowerCase();
+      const byName = members.find(
+        (m) =>
+          m.fullName.toLowerCase() === low ||
+          (m.shortName && m.shortName.toLowerCase() === low),
+      );
+      if (byName) return { id: byName.id, name: byName.shortName ?? byName.fullName };
+      return null;
     },
     userCodeOf(userId) {
       return reverse.get(userId) ?? null;
@@ -74,6 +87,7 @@ export const ACTION_LABEL: Record<string, string> = {
   CREATE_TASK_DRAFT: "Bản nháp công việc",
   UPDATE_TASK_DRAFT: "Sửa bản nháp",
   DISCARD_DRAFT: "Bỏ bản nháp",
+  BATCH_ACTIONS: "Xử lý hàng loạt",
   ASSIGN_PROPOSAL: "Đề xuất giao việc",
   REBALANCE_PROPOSAL: "Đề xuất cân bằng",
   RISK_EXPLANATION: "Giải thích rủi ro",

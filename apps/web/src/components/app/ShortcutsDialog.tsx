@@ -156,14 +156,14 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
   const sections = React.useMemo(() => buildSections(mod), [mod]);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl max-h-[85vh] p-0 flex flex-col overflow-hidden">
-        <DialogHeader className="p-4 pb-3 border-b border-border/60 bg-muted/20">
+      <DialogContent className="sm:max-w-xl max-h-[88dvh] p-0 flex flex-col overflow-hidden">
+        <DialogHeader className="p-4 pb-3 pr-10 border-b border-border/60 bg-muted/20 text-left">
           <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-md bg-primary/10 text-primary">
+            <div className="p-1.5 rounded-md bg-primary/10 text-primary shrink-0">
               <Keyboard className="h-4 w-4" />
             </div>
-            <div>
-              <DialogTitle className="text-sm font-semibold flex items-center gap-2">
+            <div className="min-w-0">
+              <DialogTitle className="text-sm font-semibold flex items-center gap-2 flex-wrap">
                 Phím tắt SmartTask
                 <Badge variant="outline" className="text-[10px] font-mono py-0 px-1 text-muted-foreground">
                   Bàn phím
@@ -176,7 +176,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
           </div>
         </DialogHeader>
 
-        <ScrollArea className="flex-1 p-4 max-h-[60vh]">
+        <ScrollArea className="flex-1 min-h-0 p-4 overscroll-contain">
           <div className="space-y-6">
             {sections.map((sec) => (
               <div key={sec.title} className="space-y-2.5">
@@ -189,9 +189,9 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
                   {sec.items.map((item, idx) => (
                     <div
                       key={idx}
-                      className="flex items-center justify-between p-2.5 text-xs hover:bg-muted/30 transition-colors"
+                      className="flex items-center justify-between gap-2 p-2.5 text-xs hover:bg-muted/30 transition-colors"
                     >
-                      <div className="flex items-center gap-2 flex-1 min-w-0 pr-3">
+                      <div className="flex items-center gap-2 flex-1 min-w-0 pr-2 flex-wrap">
                         <span className="text-foreground text-[12px]">{item.description}</span>
                         {item.badge && (
                           <Badge variant="secondary" className="text-[9px] px-1 py-0 font-normal">
@@ -223,12 +223,12 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
           </div>
         </ScrollArea>
 
-        <div className="p-3 border-t border-border/60 bg-muted/10 text-center text-[11px] text-muted-foreground flex items-center justify-between px-4">
+        <div className="p-3 border-t border-border/60 bg-muted/10 text-[11px] text-muted-foreground flex items-center justify-between gap-2 flex-wrap px-4 shrink-0">
           <span>
             Bấm <kbd className="font-mono bg-background border px-1 rounded text-[10px]">?</kbd> ở bất kỳ đâu để xem lại bảng này
             {mod === "Ctrl" && <> · phím <kbd className="font-mono bg-background border px-1 rounded text-[10px]">Super</kbd> cũng dùng được thay cho Ctrl</>}
           </span>
-          <kbd className="font-mono bg-background border px-1.5 py-0.5 rounded text-[10px]">Esc đóng</kbd>
+          <kbd className="font-mono bg-background border px-1.5 py-0.5 rounded text-[10px] shrink-0">Esc đóng</kbd>
         </div>
       </DialogContent>
     </Dialog>

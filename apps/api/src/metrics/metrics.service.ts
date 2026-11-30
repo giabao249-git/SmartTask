@@ -18,6 +18,9 @@ export interface UserMetrics {
   earByCategory: Record<string, { ear: number; sampleSize: number }>;
   ear4w: number | null;
   ear8w: number | null;
+  /** Mean Absolute Percentage Error (%) = (1/n) Σ |(Actual - Estimated) / Actual| × 100 */
+  mape: number | null;
+  mapeSampleSize: number;
   velocityHours: number;
   onTimeRate: number | null;
   avgRating: number | null;
@@ -25,6 +28,41 @@ export interface UserMetrics {
   reopenCount: number;
   overdueOpen: number;
   openTasks: number;
+}
+
+export interface ProjectMapeSummary {
+  mape: number | null;
+  sampleSize: number;
+  totalEstimatedHours: number;
+  totalActualHours: number;
+  byUser: Record<string, { mape: number | null; sampleSize: number }>;
+}
+
+/**
+ * Công thức chuẩn MAPE (%): (1/n) * Σ |(Actual - Estimated) / Actual| * 100.
+ * Bỏ qua các mẫu Actual <= 0 hoặc Estimated null/âm để tránh chia cho 0 / NaN / Infinity.
+ */
+export function calculateMape(
+  samples: Array<{ estimated: number | null; actual: number | null }>,
+): { mape: number | null; sampleSize: number } {
+  const valid = samples.filter(
+    (s): s is { estimated: number; actual: number } =>
+      s.estimated !== null &&
+      s.actual !== null &&
+      Number.isFinite(s.estimated) &&
+      Number.isFinite(s.actual) &&
+      s.actual > 0 &&
+      s.estimated >= 0,
+  );
+  if (!valid.length) return { mape: null, sampleSize: 0 };
+  const sumPct = valid.reduce(
+    (acc, s) => acc + (Math.abs(s.actual - s.estimated) / s.actual) * 100,
+    0,
+  );
+  return {
+    mape: Math.round((sumPct / valid.length) * 10) / 10,
+    sampleSize: valid.length,
+  };
 }
 
 /** Cycle time → giờ thực tế khi không có worklog: ngày làm việc × giờ/ngày × hệ số tập trung (mặc định 0.6). */
@@ -100,6 +138,9 @@ export class MetricsService {
       };
     });
     const withActual = rows.filter((r) => r.est !== null && r.actual !== null);
+    const mapeRes = calculateMape(
+      withActual.map((r) => ({ estimated: r.est, actual: r.actual })),
+    );
     const sum = (xs: typeof withActual) => ({
       a: xs.reduce((s, r) => s + (r.actual ?? 0), 0),
       e: xs.reduce((s, r) => s + (r.est ?? 0), 0),
@@ -171,6 +212,8 @@ export class MetricsService {
         ? round3(earBayes(recent.a, recent.e, k))
         : null,
       ear8w: withActual.length ? round3(earBayes(all.a, all.e, k)) : null,
+      mape: mapeRes.mape,
+      mapeSampleSize: mapeRes.sampleSize,
       velocityHours: Math.round(velocity * 100) / 100,
       onTimeRate: onTimeRows.length
         ? round3(onTimeRows.filter((r) => r.onTime).length / onTimeRows.length)
@@ -184,6 +227,77 @@ export class MetricsService {
       reopenCount: reopens,
       overdueOpen,
       openTasks,
+    };
+  }
+
+  /** Tính chỉ số lệch giờ MAPE cấp dự án và theo từng nhân sự từ các task đã hoàn thành. */
+  async computeProjectMape(
+    projectId: string,
+    cal: WorkCalendar,
+    hoursPerDay: number,
+  ): Promise<ProjectMapeSummary> {
+    const done = await this.prisma.task.findMany({
+      where: {
+        projectId,
+        deletedAt: null,
+        completedAt: { not: null },
+        parentId: null,
+      },
+      select: {
+        id: true,
+        estimateHours: true,
+        startedAt: true,
+        completedAt: true,
+        assignees: { select: { userId: true } },
+        timeEntries: { select: { hours: true } },
+        review: { select: { actualHoursConfirmed: true } },
+      },
+    });
+    const perUserSamples = new Map<
+      string,
+      Array<{ estimated: number; actual: number }>
+    >();
+    const allSamples: Array<{ estimated: number; actual: number }> = [];
+    for (const t of done) {
+      const est = t.estimateHours !== null ? Number(t.estimateHours) : null;
+      if (est === null || est < 0) continue;
+      const logged = t.timeEntries.reduce((s, e) => s + Number(e.hours), 0);
+      const confirmed = t.review?.actualHoursConfirmed
+        ? Number(t.review.actualHoursConfirmed)
+        : null;
+      const cycleDays =
+        t.startedAt && t.completedAt
+          ? Math.max(1, workdaysBetween(t.startedAt, t.completedAt, cal))
+          : null;
+      const actual =
+        confirmed ??
+        (logged > 0
+          ? logged
+          : cycleDays !== null
+            ? Math.min(cycleDays * hoursPerDay * CYCLE_FOCUS, (est || 40) * 4)
+            : null);
+      if (actual === null || actual <= 0) continue;
+      allSamples.push({ estimated: est, actual });
+      for (const a of t.assignees) {
+        const list = perUserSamples.get(a.userId) ?? [];
+        list.push({ estimated: est, actual });
+        perUserSamples.set(a.userId, list);
+      }
+    }
+    const overall = calculateMape(allSamples);
+    const byUser: Record<string, { mape: number | null; sampleSize: number }> =
+      {};
+    for (const [uid, list] of perUserSamples.entries()) {
+      byUser[uid] = calculateMape(list);
+    }
+    return {
+      mape: overall.mape,
+      sampleSize: overall.sampleSize,
+      totalEstimatedHours:
+        Math.round(allSamples.reduce((s, x) => s + x.estimated, 0) * 10) / 10,
+      totalActualHours:
+        Math.round(allSamples.reduce((s, x) => s + x.actual, 0) * 10) / 10,
+      byUser,
     };
   }
 

@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { Bell, CheckCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/app/EmptyState";
 import { ErrorState } from "@/components/app/ErrorState";
@@ -50,8 +49,8 @@ export function NotificationsPanel({ compact = false, onNavigate }: { compact?: 
   };
 
   return (
-    <div className="flex flex-col h-full">
-      <div className={cn("flex items-center justify-between gap-2", compact ? "p-3 border-b border-border/60" : "pb-3")}>
+    <div className="flex flex-col h-full w-full min-w-0">
+      <div className={cn("flex items-center justify-between gap-2 flex-wrap", compact ? "p-3 border-b border-border/60" : "pb-3")}>
         <div className="flex items-center gap-1.5">
           <Button variant={unreadOnly ? "outline" : "default"} size="sm" className="h-7 text-xs" onClick={() => setUnreadOnly(false)}>
             Tất cả
@@ -60,11 +59,11 @@ export function NotificationsPanel({ compact = false, onNavigate }: { compact?: 
             Chưa đọc
           </Button>
         </div>
-        <Button variant="ghost" size="sm" className="h-7 text-xs gap-1" disabled={mut.readAll.isPending} onClick={() => mut.readAll.mutate(undefined, { onSuccess: () => toast.success("Đã đánh dấu tất cả là đã đọc") })}>
+        <Button variant="ghost" size="sm" className="h-7 text-xs gap-1 shrink-0" disabled={mut.readAll.isPending} onClick={() => mut.readAll.mutate(undefined, { onSuccess: () => toast.success("Đã đánh dấu tất cả là đã đọc") })}>
           <CheckCheck className="h-3.5 w-3.5" /> Đọc tất cả
         </Button>
       </div>
-      <ScrollArea className={cn("flex-1", compact ? "max-h-[360px]" : "")}>
+      <div className={cn("flex-1 min-w-0 overflow-y-auto overscroll-contain", compact ? "max-h-[360px]" : "max-h-[480px]")}>
         {list.isPending ? (
           <div className="space-y-2 p-2">
             {[0, 1, 2].map((i) => (
@@ -78,30 +77,46 @@ export function NotificationsPanel({ compact = false, onNavigate }: { compact?: 
         ) : list.data.items.length === 0 ? (
           <EmptyState icon={Bell} title={unreadOnly ? "Không có thông báo chưa đọc" : "Chưa có thông báo"} description="Giao việc, nhắc tên, quá tải, AI áp dụng sẽ xuất hiện ở đây." className="py-8" />
         ) : (
-          <div className="divide-y divide-border/40">
+          <div className="divide-y divide-border/40 w-full min-w-0">
             {list.data.items.map((n) => (
-              <Button key={n.id} variant="ghost" onClick={() => open(n)} className={cn("w-full h-auto justify-start text-left rounded-none p-3 flex flex-col items-start gap-0.5 whitespace-normal min-w-0 overflow-hidden", !n.isRead && "bg-primary/5")}>
-                <div className="flex items-center justify-between w-full gap-2 min-w-0">
-                  <span className={cn("text-xs font-semibold truncate flex-1 min-w-0", !n.isRead ? "text-foreground" : "text-muted-foreground")}>{n.title}</span>
-                  <span className="text-xs text-muted-foreground shrink-0">{fmt(n.createdAt)}</span>
+              <button
+                key={n.id}
+                type="button"
+                onClick={() => open(n)}
+                className={cn(
+                  "w-full min-w-0 text-left px-3 py-2.5 flex flex-col items-start gap-1 hover:bg-muted/60 transition-colors cursor-pointer focus-visible:outline-none focus-visible:bg-muted/70",
+                  !n.isRead && "bg-primary/5"
+                )}
+              >
+                <div className="flex items-start justify-between w-full gap-2 min-w-0">
+                  <span className={cn("text-xs font-semibold line-clamp-2 break-words flex-1 min-w-0 leading-snug", !n.isRead ? "text-foreground" : "text-muted-foreground")}>
+                    {n.title}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground shrink-0 tabular-nums pt-0.5">
+                    {fmt(n.createdAt)}
+                  </span>
                 </div>
-                <div className="flex items-center gap-2 w-full min-w-0">
-                  <Badge variant="outline" className="text-[11px] px-1.5 py-0 font-medium shrink-0">
+                <div className="flex items-start gap-2 w-full min-w-0">
+                  <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-medium shrink-0 mt-0.5">
                     {TYPE_LABEL[n.type] ?? n.type}
                   </Badge>
-                  {n.body && <span className="text-xs text-muted-foreground truncate flex-1 min-w-0">{n.body}</span>}
+                  {n.body && (
+                    <span className="text-xs text-muted-foreground line-clamp-2 break-words flex-1 min-w-0 leading-snug">
+                      {n.body}
+                    </span>
+                  )}
                 </div>
-              </Button>
+              </button>
             ))}
           </div>
         )}
-      </ScrollArea>
+      </div>
       {compact && (
         <div className="p-2 border-t border-border/60 bg-muted/20 flex items-center justify-center">
           <Button
             variant="ghost"
             size="sm"
-            className="w-full text-xs text-muted-foreground hover:text-foreground h-7"
+            className="w-full text-xs text-primary hover:text-primary h-7 font-medium"
             onClick={() => {
               onNavigate?.();
               router.push("/settings?tab=notifications");

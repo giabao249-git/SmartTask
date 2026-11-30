@@ -36,6 +36,8 @@ export const requiredSkillRefSchema = z.object({
   minLevel: z.number().int().min(1).max(5).default(1),
 });
 
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
+
 export const draftTaskSchema = z.object({
   draftKey: draftKeySchema,
   title: z.string().min(1).max(200),
@@ -56,6 +58,9 @@ export const draftTaskSchema = z.object({
     .default([]),
   dependsOn: z.array(draftKeySchema).max(20).default([]),
   suggestedAssignee: shortCode('u').optional(),
+  start: isoDay.optional(),
+  due: isoDay.optional(),
+  sprint: shortCode('s').optional(),
   reason: z.string().max(600).optional(),
 });
 export type DraftTask = z.infer<typeof draftTaskSchema>;
@@ -76,8 +81,8 @@ export const createTaskDraftSchema = z.object({
     .array(
       draftTaskSchema.extend({
         assignee: shortCode('u').optional(),
-        start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-        due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        start: isoDay.optional(),
+        due: isoDay.optional(),
       }),
     )
     .min(1)
@@ -85,8 +90,6 @@ export const createTaskDraftSchema = z.object({
   sprint: shortCode('s').optional(),
 });
 export type CreateTaskDraft = z.infer<typeof createTaskDraftSchema>;
-
-const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 
 /**
  * Phần vá cho một bản nháp hoặc task thật (docs 12 §1 #3, #5). Trường nào không gửi = giữ nguyên;
@@ -102,33 +105,81 @@ export const draftPatchSchema = z
     difficulty: z.number().int().min(1).max(5),
     requiredSkills: z.array(requiredSkillRefSchema).max(10),
     subtasks: z
-      .array(z.object({ title: z.string().min(1).max(200), estimateHours: z.number().min(0).max(400).optional() }))
+      .array(
+        z.object({
+          title: z.string().min(1).max(200),
+          estimateHours: z.number().min(0).max(400).optional(),
+        }),
+      )
       .max(20),
+    /** Cách áp dụng subtasks: replace (mặc định) hoặc append (nối thêm vào danh sách hiện có) */
+    subtasksMode: z.enum(['replace', 'append']),
     dependsOn: z.array(draftKeySchema).max(20),
     /** Người thực hiện — với task thật là thay toàn bộ danh sách bằng một người; null = bỏ giao */
     suggestedAssignee: shortCode('u').nullable(),
     start: isoDay.nullable(),
     due: isoDay.nullable(),
     sprint: shortCode('s').nullable(),
-    /** Chỉ cho task thật: mã cột đích theo statusKey (todo/doing/done…) */
+    /** Chỉ cho task thật: mã cột đích theo statusKey hoặc tên cột (todo/doing/done/đang làm…) */
     status: z.string().max(40),
   })
   .partial();
 export type DraftPatch = z.infer<typeof draftPatchSchema>;
 
+/** Bộ lọc tất định để backend chọn nhóm task/draft cần sửa hàng loạt (tránh LLM tự liệt kê sót). */
+export const taskUpdateFilterSchema = z.object({
+  scope: z.enum(['DRAFT', 'REAL_TASKS']).default('DRAFT'),
+  /** Mã u; null = chỉ các việc chưa giao */
+  assignee: shortCode('u').nullable().optional(),
+  status: z.enum(['TODO', 'IN_PROGRESS', 'OPEN', 'DONE']).optional(),
+  taskType: taskTypeSchema.optional(),
+  priority: prioritySchema.optional(),
+  skill: shortCode('k').optional(),
+  keyword: z.string().max(100).optional(),
+});
+export type TaskUpdateFilter = z.infer<typeof taskUpdateFilterSchema>;
+
+/** Một mục sửa độc lập trong lô sửa nhiều việc (hỗ trợ mỗi việc một patch khác nhau). */
+export const taskUpdateOpSchema = z.object({
+  /** Server cấp khi lưu đề xuất sửa task thật vào phiên (kind TASK_UPDATE) */
+  draftKey: draftKeySchema.optional(),
+  targetTask: shortCode('t').optional(),
+  targetTasks: z.array(shortCode('t')).max(50).optional(),
+  targetDraftKey: draftKeySchema.optional(),
+  targetDraftKeys: z.array(draftKeySchema).max(50).optional(),
+  where: taskUpdateFilterSchema.optional(),
+  patch: draftPatchSchema,
+  reason: z.string().max(400).optional(),
+});
+export type TaskUpdateOp = z.infer<typeof taskUpdateOpSchema>;
+
+/** Hoán đổi công việc giữa 2 nhân sự (chạy đồng thời trên snapshot, không bị ghi đè nối tiếp). */
+export const swapAssigneesSchema = z.object({
+  userA: shortCode('u'),
+  userB: shortCode('u'),
+  scope: z.enum(['DRAFT', 'REAL_TASKS', 'BOTH']).default('DRAFT'),
+});
+export type SwapAssignees = z.infer<typeof swapAssigneesSchema>;
+
 /**
- * Sửa bản nháp đang mở trong phiên (`targetDraftKey` / `targetDraftKeys`) hoặc đề xuất sửa TASK THẬT
- * (`targetTask` — tạo proposal kind TASK_UPDATE, chỉ ghi khi người duyệt).
+ * Sửa bản nháp đang mở trong phiên (`targetDraftKey` / `targetDraftKeys` / `updates` / `where` / `swapAssignees`)
+ * hoặc đề xuất sửa 1 hoặc nhiều TASK THẬT (`targetTask` / `targetTasks` / `updates` — tạo proposal kind TASK_UPDATE).
  */
 export const updateTaskDraftSchema = z.object({
   type: z.literal('UPDATE_TASK_DRAFT'),
   ...base,
-  /** Server cấp khi lưu đề xuất sửa task thật vào phiên (kind TASK_UPDATE) */
+  /** Server cấp khi lưu đề xuất sửa 1 task thật vào phiên (kind TASK_UPDATE) */
   draftKey: draftKeySchema.optional(),
   targetTask: shortCode('t').optional(),
+  targetTasks: z.array(shortCode('t')).max(50).optional(),
   targetDraftKey: draftKeySchema.optional(),
-  targetDraftKeys: z.array(draftKeySchema).max(25).optional(),
-  patch: draftPatchSchema,
+  targetDraftKeys: z.array(draftKeySchema).max(50).optional(),
+  where: taskUpdateFilterSchema.optional(),
+  patch: draftPatchSchema.default({}),
+  /** Sửa nhiều việc với các patch khác nhau (hỗ trợ cả draft lẫn task thật). */
+  updates: z.array(taskUpdateOpSchema).max(50).optional(),
+  /** Hoán đổi toàn bộ việc giữa 2 nhân sự. */
+  swapAssignees: swapAssigneesSchema.optional(),
   resolutionReason: z.string().max(600).optional(),
 });
 export type UpdateTaskDraft = z.infer<typeof updateTaskDraftSchema>;
@@ -142,6 +193,52 @@ export const discardDraftSchema = z.object({
   resolutionReason: z.string().max(600).optional(),
 });
 export type DiscardDraft = z.infer<typeof discardDraftSchema>;
+
+/** Một thao tác nguyên tử trong lô đa ý định (BATCH_ACTIONS). */
+export const batchOperationSchema = z.object({
+  op: z.enum([
+    'UPDATE',
+    'CREATE',
+    'DISCARD',
+    'SPLIT',
+    'MERGE',
+    'REBALANCE',
+    'SWAP',
+    'UNDO',
+  ]),
+  targetDraftKeys: z.array(draftKeySchema).max(50).optional(),
+  targetTasks: z.array(shortCode('t')).max(50).optional(),
+  where: taskUpdateFilterSchema.optional(),
+  patch: draftPatchSchema.optional(),
+  drafts: z
+    .array(
+      draftTaskSchema.extend({
+        assignee: shortCode('u').optional(),
+      }),
+    )
+    .max(25)
+    .optional(),
+  sprint: shortCode('s').optional(),
+  all: z.boolean().optional(),
+  sourceDraftKey: draftKeySchema.optional(),
+  sourceDraftKeys: z.array(draftKeySchema).max(25).optional(),
+  scope: z.enum(['DRAFT', 'REAL_TASKS', 'BOTH']).optional(),
+  overloadedUser: shortCode('u').optional(),
+  userA: shortCode('u').optional(),
+  userB: shortCode('u').optional(),
+  steps: z.number().int().min(1).max(5).optional(),
+  reason: z.string().max(400).optional(),
+});
+export type BatchOperation = z.infer<typeof batchOperationSchema>;
+
+/** Đa ý định / Tách / Gộp / Hoàn tác / Cân bằng tải hỗn hợp trong cùng một lượt chat. */
+export const batchActionsSchema = z.object({
+  type: z.literal('BATCH_ACTIONS'),
+  ...base,
+  operations: z.array(batchOperationSchema).min(1).max(20),
+  resolutionReason: z.string().max(600).optional(),
+});
+export type BatchActions = z.infer<typeof batchActionsSchema>;
 
 export const assignProposalSchema = z.object({
   type: z.literal('ASSIGN_PROPOSAL'),
@@ -259,6 +356,7 @@ export const structuredActionSchema = z.discriminatedUnion('type', [
   createTaskDraftSchema,
   updateTaskDraftSchema,
   discardDraftSchema,
+  batchActionsSchema,
   assignProposalSchema,
   rebalanceProposalSchema,
   riskExplanationSchema,

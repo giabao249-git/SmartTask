@@ -8,6 +8,7 @@ import {
   type DraftPatch,
   type RebalanceProposal,
   type StructuredAction,
+  type TaskUpdateOp,
   type UpdateTaskDraft,
 } from '@smarttask/shared';
 
@@ -27,11 +28,20 @@ export type ProposalAction =
 
 export type ItemStatusMap = Record<string, DraftItemStatus>;
 
+/** Kiểm tra UPDATE_TASK_DRAFT có nhắm tới ít nhất 1 task thật (mã tN) hay không. */
+export function hasRealTaskTargets(a: UpdateTaskDraft): boolean {
+  if (a.targetTask) return true;
+  if (a.targetTasks && a.targetTasks.length > 0) return true;
+  if (a.updates?.some((u) => !!u.targetTask || (u.targetTasks?.length ?? 0) > 0))
+    return true;
+  return false;
+}
+
 export function isProposalAction(a: StructuredAction): a is ProposalAction {
   return (
     a.type === 'DECOMPOSE_PROPOSAL' ||
     a.type === 'CREATE_TASK_DRAFT' ||
-    (a.type === 'UPDATE_TASK_DRAFT' && !!a.targetTask) ||
+    (a.type === 'UPDATE_TASK_DRAFT' && hasRealTaskTargets(a)) ||
     a.type === 'ASSIGN_PROPOSAL' ||
     a.type === 'REBALANCE_PROPOSAL'
   );
@@ -62,6 +72,10 @@ export interface DraftItem {
   dependsOn?: string[];
   start?: string | null;
   due?: string | null;
+  sprint?: string | null;
+  priority?: string | null;
+  taskType?: string | null;
+  difficulty?: number | null;
   skills?: string[];
   extra?: string;
 }
@@ -75,6 +89,12 @@ export function itemsOf(a: ProposalAction): DraftItem[] {
         estimateHours: t.estimateHours ?? null,
         assignee: t.suggestedAssignee ?? null,
         dependsOn: t.dependsOn,
+        start: t.start ?? null,
+        due: t.due ?? null,
+        sprint: t.sprint ?? a.sprint ?? null,
+        priority: t.priority ?? null,
+        taskType: t.taskType ?? null,
+        difficulty: t.difficulty ?? null,
         skills: t.requiredSkills.map((s) => `${s.skill}≥${s.minLevel}`),
       }));
     case 'CREATE_TASK_DRAFT':
@@ -86,17 +106,42 @@ export function itemsOf(a: ProposalAction): DraftItem[] {
         dependsOn: t.dependsOn,
         start: t.start ?? null,
         due: t.due ?? null,
+        sprint: t.sprint ?? a.sprint ?? null,
+        priority: t.priority ?? null,
+        taskType: t.taskType ?? null,
+        difficulty: t.difficulty ?? null,
         skills: t.requiredSkills.map((s) => `${s.skill}≥${s.minLevel}`),
       }));
-    case 'UPDATE_TASK_DRAFT':
+    case 'UPDATE_TASK_DRAFT': {
+      if (a.updates?.length) {
+        return a.updates.map((u, i) => ({
+          draftKey: u.draftKey ?? `d${i}`,
+          title: `sửa ${u.targetTask ?? u.targetTasks?.[0] ?? '?'}`,
+          task: u.targetTask ?? u.targetTasks?.[0] ?? null,
+          assignee: u.patch.suggestedAssignee ?? undefined,
+          estimateHours: u.patch.estimateHours ?? undefined,
+          start: u.patch.start ?? undefined,
+          due: u.patch.due ?? undefined,
+          extra: JSON.stringify(u.patch),
+        }));
+      }
+      if (a.targetTasks?.length) {
+        return a.targetTasks.map((t, i) => ({
+          draftKey: `d${i}`,
+          title: `sửa ${t}`,
+          task: t,
+          extra: JSON.stringify(a.patch ?? {}),
+        }));
+      }
       return [
         {
           draftKey: a.draftKey ?? 'd0',
           title: `sửa ${a.targetTask ?? '?'}`,
           task: a.targetTask ?? null,
-          extra: JSON.stringify(a.patch),
+          extra: JSON.stringify(a.patch ?? {}),
         },
       ];
+    }
     case 'ASSIGN_PROPOSAL':
       return a.assignments.map((x, i) => ({
         draftKey: x.draftKey ?? `d${i}`,
@@ -165,10 +210,19 @@ export function itemDetailsOf(
       a.drafts.forEach(fromTask);
       break;
     case 'UPDATE_TASK_DRAFT':
-      out[a.draftKey ?? 'd0'] = {
-        reason: a.resolutionReason,
-        patch: a.patch,
-      };
+      if (a.updates?.length) {
+        a.updates.forEach((u, i) => {
+          out[u.draftKey ?? `d${i}`] = {
+            reason: u.reason ?? a.resolutionReason,
+            patch: u.patch,
+          };
+        });
+      } else {
+        out[a.draftKey ?? 'd0'] = {
+          reason: a.resolutionReason,
+          patch: a.patch,
+        };
+      }
       break;
     case 'ASSIGN_PROPOSAL':
       a.assignments.forEach(
@@ -192,29 +246,38 @@ export interface ItemIssue {
 }
 
 /**
- * Gắn lỗi/cảnh báo của Validator vào ĐÚNG mục: `tasks[2].suggestedAssignee` → mục thứ 3. Trước đây panel đổ mọi lỗi
- * thành một khối chữ đỏ kèm mã máy ở đầu đề xuất, nhìn thẻ việc không biết việc nào có vấn đề.
+ * Gắn lỗi/cảnh báo của Validator vào ĐÚNG mục: `tasks[2].suggestedAssignee` → mục thứ 3.
+ * Hỗ trợ `tasks`, `drafts`, `assignments`, `moves`, `updates`, `items` và khớp theo draftKey trong data nếu có.
  */
 export function issuesByKey(
   a: ProposalAction,
   validation: {
-    errors?: { path: string; code: string; message: string }[];
-    warnings?: { path: string; code: string; message: string }[];
+    errors?: { path: string; code: string; message: string; data?: Record<string, unknown> }[];
+    warnings?: { path: string; code: string; message: string; data?: Record<string, unknown> }[];
   } | null,
 ): { byKey: Record<string, ItemIssue[]>; general: ItemIssue[] } {
   const keys = itemsOf(a).map((i) => i.draftKey);
+  const keySet = new Set(keys);
   const byKey: Record<string, ItemIssue[]> = {};
   const general: ItemIssue[] = [];
   const push = (
     severity: ItemIssue['severity'],
-    x: { path: string; code: string; message: string },
+    x: { path: string; code: string; message: string; data?: Record<string, unknown> },
   ) => {
-    const m = /^(?:tasks|drafts|assignments|moves)\[(\d+)\]/.exec(x.path);
-    const key = m
-      ? keys[Number(m[1])]
-      : a.type === 'UPDATE_TASK_DRAFT'
-        ? keys[0]
+    const dataKey =
+      typeof x.data?.draftKey === 'string' && keySet.has(x.data.draftKey)
+        ? x.data.draftKey
         : undefined;
+    const m = /^(?:tasks|drafts|assignments|moves|updates|items)\[(\d+)\]/.exec(
+      x.path,
+    );
+    const key =
+      dataKey ??
+      (m
+        ? keys[Number(m[1])]
+        : a.type === 'UPDATE_TASK_DRAFT' && keys.length === 1
+          ? keys[0]
+          : undefined);
     const issue = { severity, code: x.code, message: x.message };
     if (key) (byKey[key] ??= []).push(issue);
     else general.push(issue);
@@ -268,9 +331,46 @@ export function assignServerKeys(
       };
       break;
     }
-    case 'UPDATE_TASK_DRAFT':
-      out = { ...a, draftKey: next(a.draftKey, 0) };
+    case 'UPDATE_TASK_DRAFT': {
+      // Mở rộng mọi lệnh sửa nhiều task thật thành từng item 1-1 trong updates[] để có draftKey riêng
+      const expanded: TaskUpdateOp[] = [];
+      if (a.updates?.length) {
+        for (const u of a.updates) {
+          const targets = [
+            ...(u.targetTask ? [u.targetTask] : []),
+            ...(u.targetTasks ?? []),
+          ];
+          for (const t of targets) {
+            expanded.push({
+              draftKey: next(targets.length === 1 ? u.draftKey : undefined, expanded.length),
+              targetTask: t,
+              patch: u.patch,
+              reason: u.reason,
+            });
+          }
+        }
+      } else if (a.targetTasks && a.targetTasks.length > 0) {
+        for (const t of a.targetTasks) {
+          expanded.push({
+            draftKey: next(undefined, expanded.length),
+            targetTask: t,
+            patch: a.patch ?? {},
+            reason: a.resolutionReason,
+          });
+        }
+      }
+      if (expanded.length > 0) {
+        out = {
+          ...a,
+          targetTask: undefined,
+          targetTasks: undefined,
+          updates: expanded,
+        };
+      } else {
+        out = { ...a, draftKey: next(a.draftKey, 0) };
+      }
       break;
+    }
     case 'ASSIGN_PROPOSAL':
       out = {
         ...a,
@@ -306,6 +406,14 @@ export function patchItem(
   };
   const undefIfNull = <T>(v: T | null | undefined): T | undefined =>
     v === null ? undefined : v;
+  const mergeSubtasks = (
+    existing: { title: string; estimateHours?: number }[],
+  ) => {
+    if (!('subtasks' in patch) || !patch.subtasks) return existing;
+    return patch.subtasksMode === 'append'
+      ? [...existing, ...patch.subtasks]
+      : patch.subtasks;
+  };
   switch (a.type) {
     case 'DECOMPOSE_PROPOSAL': {
       const i = a.tasks.findIndex((t) => t.draftKey === draftKey);
@@ -317,12 +425,12 @@ export function patchItem(
         'priority',
         'difficulty',
         'requiredSkills',
-        'subtasks',
         'dependsOn',
       ]);
       const merged = {
         ...t,
         ...p,
+        subtasks: mergeSubtasks(t.subtasks),
         description:
           'description' in patch
             ? (patch.description ?? undefined)
@@ -335,10 +443,17 @@ export function patchItem(
           'suggestedAssignee' in patch
             ? undefIfNull(patch.suggestedAssignee)
             : t.suggestedAssignee,
+        start: 'start' in patch ? undefIfNull(patch.start) : t.start,
+        due: 'due' in patch ? undefIfNull(patch.due) : t.due,
+        sprint: 'sprint' in patch ? undefIfNull(patch.sprint) : t.sprint,
       };
       const tasks = [...a.tasks];
       tasks[i] = merged;
-      const sprint = 'sprint' in patch ? undefIfNull(patch.sprint) : a.sprint;
+      // Nếu sửa sprint trên toàn bộ task của proposal thì đồng bộ cả a.sprint, nếu chỉ 1 task thì giữ sprint riêng ở task
+      const sprint =
+        'sprint' in patch && tasks.length === 1
+          ? undefIfNull(patch.sprint)
+          : a.sprint;
       return reparse({ ...a, tasks, sprint });
     }
     case 'CREATE_TASK_DRAFT': {
@@ -351,12 +466,12 @@ export function patchItem(
         'priority',
         'difficulty',
         'requiredSkills',
-        'subtasks',
         'dependsOn',
       ]);
       const merged = {
         ...t,
         ...p,
+        subtasks: mergeSubtasks(t.subtasks),
         description:
           'description' in patch
             ? (patch.description ?? undefined)
@@ -375,15 +490,27 @@ export function patchItem(
             : t.suggestedAssignee,
         start: 'start' in patch ? undefIfNull(patch.start) : t.start,
         due: 'due' in patch ? undefIfNull(patch.due) : t.due,
+        sprint: 'sprint' in patch ? undefIfNull(patch.sprint) : t.sprint,
       };
       const drafts = [...a.drafts];
       drafts[i] = merged;
-      const sprint = 'sprint' in patch ? undefIfNull(patch.sprint) : a.sprint;
+      const sprint =
+        'sprint' in patch && drafts.length === 1
+          ? undefIfNull(patch.sprint)
+          : a.sprint;
       return reparse({ ...a, drafts, sprint });
     }
-    case 'UPDATE_TASK_DRAFT':
+    case 'UPDATE_TASK_DRAFT': {
+      if (a.updates?.length) {
+        const i = a.updates.findIndex((u) => u.draftKey === draftKey);
+        if (i < 0) return null;
+        const updates = [...a.updates];
+        updates[i] = { ...updates[i], patch: { ...updates[i].patch, ...patch } };
+        return reparse({ ...a, updates });
+      }
       if (a.draftKey !== draftKey) return null;
-      return reparse({ ...a, patch: { ...a.patch, ...patch } });
+      return reparse({ ...a, patch: { ...(a.patch ?? {}), ...patch } });
+    }
     case 'ASSIGN_PROPOSAL': {
       const i = a.assignments.findIndex((x) => x.draftKey === draftKey);
       if (i < 0) return null;
@@ -416,6 +543,12 @@ export function filterItems(a: ProposalAction, keys: string[]): ProposalAction {
     case 'CREATE_TASK_DRAFT':
       return { ...a, drafts: a.drafts.filter((t) => keep.has(t.draftKey)) };
     case 'UPDATE_TASK_DRAFT':
+      if (a.updates?.length) {
+        return {
+          ...a,
+          updates: a.updates.filter((u) => keep.has(u.draftKey ?? '')),
+        };
+      }
       return a;
     case 'ASSIGN_PROPOSAL':
       return {
