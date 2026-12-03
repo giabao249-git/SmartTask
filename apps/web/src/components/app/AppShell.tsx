@@ -68,6 +68,8 @@ import { UserAvatar } from "./UserAvatar";
 import { NotificationsPanel, useBellCount } from "@/features/notifications/NotificationsPanel";
 import { useNotificationRealtime } from "@/features/notifications/hooks";
 import { ProjectPresenceBar } from "@/components/app/ProjectPresenceBar";
+import { WorkloadAlertFloating } from "@/components/app/WorkloadAlertFloating";
+import { BurnoutPromptHost } from "@/components/app/BurnoutAssignDialog";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth";
@@ -219,8 +221,15 @@ export function AppShell({ children }: AppShellProps) {
   // Số chưa đọc thật từ GET /notifications/unread-count (trước đây đếm trên dữ liệu giả)
   const unreadCount = useBellCount();
 
+  const qc = useQueryClient();
   // Lắng nghe thông báo thời gian thực toàn cầu — báo toast và cập nhật chuông ngay lập tức
   useNotificationRealtime((n) => {
+    if (n.type === "WORKLOAD_ALERT") {
+      if (projectCtx?.id) {
+        void qc.invalidateQueries({ queryKey: ["projects", projectCtx.id, "workload"] });
+        if (!isAssistantPage) return; // Thanh cảnh báo đỏ bền bỉ ở góc dưới phải đã đảm nhận hiển thị
+      }
+    }
     toast.info(n.title, { description: n.body ?? undefined });
   });
 
@@ -689,38 +698,9 @@ export function AppShell({ children }: AppShellProps) {
           {renderNavList(isExpanded)}
         </ScrollArea>
 
-        {/* Sidebar Footer: AI Assistant button & User info */}
-        <div className="p-2 border-t border-border/60 space-y-2 bg-card/80 shrink-0 overflow-hidden">
+        {/* Sidebar Footer: User info */}
+        <div className="p-2 border-t border-border/60 bg-card/80 shrink-0 overflow-hidden">
           <TooltipProvider delayDuration={150}>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => projectBase && router.push(`${projectBase}/assistant`)}
-                  disabled={!projectBase}
-                  className={cn(
-                    "h-9 border-info/40 bg-info/5 hover:bg-info/10 text-info font-medium transition-all duration-200 overflow-hidden w-full",
-                    isExpanded ? "justify-start px-3 gap-2" : "p-0 justify-center"
-                  )}
-                >
-                  <Bot className="h-4 w-4 shrink-0 text-info" />
-                  <div
-                    className={cn(
-                      "flex items-center justify-between min-w-0 flex-1 overflow-hidden whitespace-nowrap transition-all duration-200",
-                      isExpanded ? "opacity-100 flex-1" : "opacity-0 w-0 pointer-events-none"
-                    )}
-                  >
-                    <span className="truncate flex-1 text-left text-xs">Trợ lý AI</span>
-                    <kbd className="hidden sm:inline text-[11px] bg-background/80 border px-1.5 py-0.5 rounded font-mono ml-1">{mod}+J</kbd>
-                  </div>
-                </Button>
-              </TooltipTrigger>
-              {!isExpanded && (
-                <TooltipContent side="right">Trợ lý AI ({mod}+J)</TooltipContent>
-              )}
-            </Tooltip>
-
             <Tooltip>
               <TooltipTrigger asChild>
                 <div
@@ -795,21 +775,7 @@ export function AppShell({ children }: AppShellProps) {
             {renderNavList(true, () => setMobileOpen(false))}
           </ScrollArea>
 
-          <div className="p-2 border-t border-border/60 space-y-2 bg-card/80 shrink-0">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setMobileOpen(false);
-                if (projectBase) router.push(`${projectBase}/assistant`);
-              }}
-              disabled={!projectBase}
-              className="w-full justify-start gap-2 text-xs h-8 border-info/40 bg-info/5 hover:bg-info/10 text-info font-medium"
-            >
-              <Bot className="h-4 w-4 shrink-0 text-info" />
-              <span className="truncate flex-1 text-left">Trợ lý AI</span>
-            </Button>
-
+          <div className="p-2 border-t border-border/60 bg-card/80 shrink-0">
             <div className="flex items-center gap-2 px-2 py-1.5 rounded-md bg-muted/40">
               <UserAvatar
                 name={currentUser?.fullName ?? "?"}
@@ -995,6 +961,18 @@ export function AppShell({ children }: AppShellProps) {
           {children}
         </main>
       </div>
+
+      {/* Popup góc phải cảnh báo quá tải / Burnout (PM thấy cả nhóm, Member chỉ thấy bản thân, Viewer ẩn) */}
+      {projectCtx?.id && !isAssistantPage && (canManageProject || projectCtx.canEdit) && (
+        <WorkloadAlertFloating
+          projectId={projectCtx.id}
+          canManage={canManageProject}
+          currentUserId={currentUser?.id}
+        />
+      )}
+
+      {/* Thanh cảnh báo Burnout tức thì (persist xuyên suốt kể cả khi đóng TaskDetailPanel) */}
+      <BurnoutPromptHost />
 
       {/* Global Shortcuts Dialog */}
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />

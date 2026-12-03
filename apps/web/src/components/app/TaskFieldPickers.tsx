@@ -23,21 +23,29 @@ export function AssigneePicker({
   disabled,
   onChange,
   workloadByUser,
+  blockOverloaded = false,
 }: {
   value: string[];
   members: ProjectDetail["members"];
   disabled: boolean;
   onChange: (ids: string[]) => void;
   workloadByUser?: Record<string, { utilization: number; level: string; riskLabel?: string }>;
+  /** Khi bật (Member thường), khóa không cho chọn thêm nhân sự đang đầy/quá tải hoặc nguy cơ burnout */
+  blockOverloaded?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState<string[]>(value);
-  React.useEffect(() => setDraft(value), [value]);
+  const valueKey = [...value].sort().join(",");
+  React.useEffect(() => {
+    if (!open) setDraft(value);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valueKey, open]);
   const selected = members.filter((m) => value.includes(m.id));
   return (
     <Popover
       open={open}
       onOpenChange={(o) => {
+        if (o) setDraft(value);
         setOpen(o);
         if (!o && JSON.stringify([...draft].sort()) !== JSON.stringify([...value].sort())) onChange(draft);
       }}
@@ -62,11 +70,24 @@ export function AssigneePicker({
         {members.map((m) => {
           const wl = workloadByUser?.[m.id];
           const pct = wl ? Math.round(wl.utilization * 100) : null;
-          const isOver = wl && (wl.level === "OVERLOAD" || wl.utilization >= 1.1 || wl.riskLabel === "BURNOUT_RISK");
-          const isFull = wl && !isOver && (wl.level === "FULL" || wl.utilization >= 0.9);
+          const isOver = Boolean(wl && (wl.level === "OVERLOAD" || wl.utilization >= 1.1 || wl.riskLabel === "BURNOUT_RISK"));
+          const isFull = Boolean(wl && !isOver && (wl.level === "FULL" || wl.utilization >= 0.9));
+          const alreadyAssigned = value.includes(m.id);
+          const isBlocked = blockOverloaded && !alreadyAssigned && (isOver || isFull);
           return (
-            <label key={m.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-muted cursor-pointer text-xs">
-              <Checkbox checked={draft.includes(m.id)} onCheckedChange={(c) => setDraft((d) => (c ? [...d, m.id] : d.filter((x) => x !== m.id)))} />
+            <label
+              key={m.id}
+              title={isBlocked ? "Nhân sự đang đầy/quá tải — chỉ PM mới có quyền giao thêm" : undefined}
+              className={`flex items-center gap-2 p-1.5 rounded text-xs ${isBlocked ? "opacity-55 cursor-not-allowed bg-muted/30" : "hover:bg-muted cursor-pointer"}`}
+            >
+              <Checkbox
+                checked={draft.includes(m.id)}
+                disabled={isBlocked}
+                onCheckedChange={(c) => {
+                  if (isBlocked) return;
+                  setDraft((d) => (c ? [...d, m.id] : d.filter((x) => x !== m.id)));
+                }}
+              />
               <UserAvatar name={m.shortName ?? m.fullName} avatar={m.avatarUrl ?? undefined} size="sm" showTooltip={false} />
               <span className="flex-1 truncate">{m.fullName}</span>
               {pct !== null ? (
@@ -74,7 +95,7 @@ export function AssigneePicker({
                   variant={isOver ? "destructive" : isFull ? "warning" : "secondary"}
                   className="text-[10px] px-1.5 py-0 tabular-nums shrink-0"
                 >
-                  {pct}%
+                  {isBlocked ? `${pct}% · Đầy` : `${pct}%`}
                 </Badge>
               ) : (
                 <span className="text-[10px] text-muted-foreground">{m.role}</span>
@@ -82,7 +103,9 @@ export function AssigneePicker({
             </label>
           );
         })}
-        <p className="text-[10px] text-muted-foreground px-1 pt-1">Đóng để lưu</p>
+        <p className="text-[10px] text-muted-foreground px-1 pt-1">
+          {blockOverloaded ? "Đóng để lưu · Không thể gán nhân sự đang đầy/quá tải" : "Đóng để lưu"}
+        </p>
       </PopoverContent>
     </Popover>
   );
@@ -92,12 +115,17 @@ export /** Chọn nhãn dự án; đóng Popover mới lưu (PUT /tasks/:id/labe
 function LabelPicker({ value, labels, disabled, onChange }: { value: string[]; labels: ProjectDetail["labels"]; disabled: boolean; onChange: (ids: string[]) => void }) {
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState<string[]>(value);
-  React.useEffect(() => setDraft(value), [value]);
+  const valueKey = [...value].sort().join(",");
+  React.useEffect(() => {
+    if (!open) setDraft(value);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valueKey, open]);
   const selected = labels.filter((l) => value.includes(l.id));
   return (
     <Popover
       open={open}
       onOpenChange={(o) => {
+        if (o) setDraft(value);
         setOpen(o);
         if (!o && JSON.stringify([...draft].sort()) !== JSON.stringify([...value].sort())) onChange(draft);
       }}
@@ -128,14 +156,19 @@ function SkillPicker({ value, workspaceId, disabled, onChange }: { value: { skil
   const [open, setOpen] = React.useState(false);
   const [draft, setDraft] = React.useState(value);
   const [q, setQ] = React.useState("");
-  React.useEffect(() => setDraft(value), [value]);
+  const valueKey = JSON.stringify([...value].sort((a, b) => a.skillId.localeCompare(b.skillId)));
+  React.useEffect(() => {
+    if (!open) setDraft(value);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valueKey, open]);
   const byId = new Map((skills.data ?? []).map((s) => [s.id, s]));
-  const same = JSON.stringify([...draft].sort((a, b) => a.skillId.localeCompare(b.skillId))) === JSON.stringify([...value].sort((a, b) => a.skillId.localeCompare(b.skillId)));
+  const same = JSON.stringify([...draft].sort((a, b) => a.skillId.localeCompare(b.skillId))) === valueKey;
   const list = (skills.data ?? []).filter((s: SkillView) => !q || s.name.toLowerCase().includes(q.toLowerCase()));
   return (
     <Popover
       open={open}
       onOpenChange={(o) => {
+        if (o) setDraft(value);
         setOpen(o);
         if (!o && !same) onChange(draft);
       }}

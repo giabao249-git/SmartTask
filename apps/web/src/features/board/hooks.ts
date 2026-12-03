@@ -147,6 +147,7 @@ export function useTaskMutations(projectId: string) {
     cache.upsert(task);
     qc.setQueryData(taskKeys.detail(task.id), task);
     if (task.parentId) void qc.invalidateQueries({ queryKey: taskKeys.detail(task.parentId) });
+    void qc.invalidateQueries({ queryKey: ["projects", projectId, "workload"] });
   };
   /** Tạo có cập nhật lạc quan: thẻ tạm hiện ngay, `onSuccess` thay bằng bản thật, lỗi thì gỡ ra. */
   const create = useMutation({

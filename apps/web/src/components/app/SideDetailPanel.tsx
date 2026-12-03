@@ -34,16 +34,47 @@ export function SideDetailPanel({
     setMounted(true);
   }, []);
 
+  const panelRef = React.useRef<HTMLElement>(null);
+  const { panelWidth, isDragging, handlePointerDown, resetWidth } = useResizablePanel();
+
   React.useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      if (e.defaultPrevented) return;
+      if (
+        document.querySelector(
+          '[data-radix-popper-content-wrapper], [role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"]), [role="listbox"]:not([data-state="closed"])',
+        )
+      ) {
+        return;
+      }
+      onClose();
+    };
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (isDragging) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (panelRef.current?.contains(target)) return;
+      // Click trực tiếp vào thanh cảnh báo nổi hoặc toast thì không đóng SideDetailPanel
+      if (target.closest('[data-burnout-floating="true"], [data-workload-floating="true"], [data-sonner-toaster]')) return;
+      // Nếu đang có popover/select/dropdown/dialog đang mở thì click ra ngoài chỉ đóng overlay đó, không đóng SideDetailPanel
+      if (
+        document.querySelector(
+          '[data-radix-popper-content-wrapper], [role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"]), [role="listbox"]:not([data-state="closed"])',
+        )
+      ) {
+        return;
+      }
+      onClose();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
-  const { panelWidth, isDragging, handlePointerDown, resetWidth } = useResizablePanel();
+    document.addEventListener("pointerdown", onPointerDownOutside);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDownOutside);
+    };
+  }, [open, isDragging, onClose]);
 
   if (!mounted) return null;
 
@@ -51,6 +82,7 @@ export function SideDetailPanel({
     <AnimatePresence>
       {open ? (
         <motion.aside
+          ref={panelRef}
           key="side-detail-panel"
           initial={{ x: "100%", opacity: 0.8 }}
           animate={{ x: 0, opacity: 1 }}

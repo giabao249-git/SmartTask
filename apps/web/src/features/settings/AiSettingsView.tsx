@@ -27,7 +27,7 @@ interface AiSettingsViewProps {
 export function AiSettingsView({ workspaceId, canEdit }: AiSettingsViewProps) {
   const auth = useAuth();
   // Danh mục model là dữ liệu toàn nền tảng: chỉ Platform Admin sửa được (API chặn OWNER/ADMIN workspace)
-  const canEditCatalog = auth.user?.isSuperAdmin === true;
+  const canEditCatalog = Boolean(auth.user?.isSuperAdmin || auth.user?.platformRole === "ROOT_ADMIN");
   const [subTab, setSubTab] = React.useState<string>("configs");
 
   return (

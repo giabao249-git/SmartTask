@@ -13,6 +13,7 @@ import {
   Plus,
   TestTube,
   Trash2,
+  X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,14 +24,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { SideDetailPanel } from "@/components/app/SideDetailPanel";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -224,6 +218,16 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
       toast.success("Đã xoá cấu hình");
     },
     onError: (err) => toast.error(describeError(err).message),
+  });
+
+  const toggleActiveMut = useMutation({
+    mutationFn: ({ id, isActive: nextActive }: { id: string; isActive: boolean }) =>
+      api.patch<AiConfigItem>(`/ai-configs/${id}`, { isActive: nextActive }),
+    onSuccess: (updated) => {
+      void qc.invalidateQueries({ queryKey: configKey });
+      toast.success(updated.isActive ? `Đã bật cấu hình ${updated.name}` : `Đã tạm dừng cấu hình ${updated.name}`);
+    },
+    onError: (err) => toast.error(describeError(err).message, { description: describeError(err).code }),
   });
 
   const testConnection = async (id: string) => {
@@ -423,9 +427,45 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
                         </TableCell>
 
                         <TableCell className="align-top py-3">
-                          <Badge variant={c.isActive ? "success" : "secondary"} className="text-[10px] px-1.5 py-0">
-                            {c.isActive ? "Đang bật" : "Tạm dừng"}
-                          </Badge>
+                          {canManage ? (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={c.isActive}
+                              disabled={toggleActiveMut.isPending && toggleActiveMut.variables?.id === c.id}
+                              onClick={() => toggleActiveMut.mutate({ id: c.id, isActive: !c.isActive })}
+                              title={c.isActive ? "Bấm để tạm dừng cấu hình này" : "Bấm để bật cấu hình này"}
+                              className="inline-flex items-center gap-2 group cursor-pointer disabled:opacity-50"
+                            >
+                              <span
+                                className={cn(
+                                  "relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full border transition-colors",
+                                  c.isActive
+                                    ? "bg-emerald-500 border-emerald-600/40"
+                                    : "bg-muted border-border",
+                                )}
+                              >
+                                <span
+                                  className={cn(
+                                    "pointer-events-none block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform",
+                                    c.isActive ? "translate-x-3.5" : "translate-x-0.5",
+                                  )}
+                                />
+                              </span>
+                              <span
+                                className={cn(
+                                  "text-[11px] font-medium whitespace-nowrap",
+                                  c.isActive ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground",
+                                )}
+                              >
+                                {c.isActive ? "Đang bật" : "Tạm dừng"}
+                              </span>
+                            </button>
+                          ) : (
+                            <Badge variant={c.isActive ? "success" : "secondary"} className="text-[10px] px-1.5 py-0">
+                              {c.isActive ? "Đang bật" : "Tạm dừng"}
+                            </Badge>
+                          )}
                         </TableCell>
 
                         <TableCell className="align-top py-3 text-right">
@@ -503,45 +543,71 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
         </CardContent>
       </Card>
 
-      {/* Dialog Thêm / Sửa Cấu hình */}
-      <Dialog
+      {/* Side Panel Thêm / Sửa Cấu hình AI API */}
+      <SideDetailPanel
         open={createOpen || Boolean(editingConfig)}
-        onOpenChange={(o) => {
-          if (!o) {
-            setCreateOpen(false);
-            setEditingConfig(null);
-          }
+        onClose={() => {
+          setCreateOpen(false);
+          setEditingConfig(null);
         }}
+        ariaLabel={editingConfig ? "Chỉnh sửa cấu hình AI API" : "Thêm cấu hình AI API mới"}
+        showCloseButton={false}
+        contentClassName="overflow-hidden flex flex-col"
       >
-        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <DialogHeader>
-              <DialogTitle className="text-sm font-semibold flex items-center gap-2">
-                <Cpu className="h-4 w-4 text-primary" />
-                <span>{editingConfig ? "Chỉnh sửa cấu hình AI API" : "Thêm cấu hình AI API mới"}</span>
-              </DialogTitle>
-              <DialogDescription className="text-xs">
-                Khoá bí mật được mã hoá AES-256-GCM trên cơ sở dữ liệu và không thể đọc ngược từ trình duyệt.
-              </DialogDescription>
-            </DialogHeader>
+        <form onSubmit={handleSubmit} className="flex flex-col h-full min-h-0">
+          {/* Sticky Header đồng bộ SideDetailPanel */}
+          <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-border/60 bg-muted/15 space-y-1.5 shrink-0">
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className="font-mono text-[11px] font-semibold bg-primary/10 text-primary border-primary/25 px-2 py-0.5 gap-1">
+                <Cpu className="h-3 w-3" />
+                {editingConfig ? "Chỉnh sửa" : "Cấu hình mới"}
+              </Badge>
+              <Badge variant={PURPOSE_META[purpose].badgeVariant} className="text-[10px]">
+                {PURPOSE_META[purpose].label}
+              </Badge>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="ml-auto h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-muted shrink-0"
+                aria-label="Đóng panel (Esc)"
+                title="Đóng panel (Esc)"
+                onClick={() => {
+                  setCreateOpen(false);
+                  setEditingConfig(null);
+                }}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <h3 className="text-sm sm:text-base font-semibold tracking-tight text-foreground">
+              {editingConfig ? "Chỉnh sửa cấu hình AI API" : "Thêm cấu hình AI API mới"}
+            </h3>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Khoá bí mật được mã hoá AES-256-GCM trên cơ sở dữ liệu và không thể đọc ngược từ trình duyệt.
+            </p>
+          </div>
 
-            <div className="space-y-3 text-xs">
+          {/* Thân cuộn dọc @container */}
+          <div className="@container flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 text-xs">
+            {/* Khối 1: Định danh & Model */}
+            <div className="rounded-xl border border-border/70 bg-card/70 p-3.5 space-y-3 shadow-2xs">
               <div className="space-y-1">
                 <label className="font-medium text-foreground">Tên gợi nhớ *</label>
                 <Input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Ví dụ: Gemini 1.5 Flash Chính thức, OpenAI Fallback, v.v."
-                  className="h-8 text-xs"
+                  placeholder="Ví dụ: Gemini 2.5 Flash Chính thức, OpenAI Fallback, v.v."
+                  className="h-8 text-xs bg-background/80"
                   required
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 @[420px]:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="font-medium text-foreground">Mục đích sử dụng *</label>
                   <Select value={purpose} onValueChange={(v) => setPurpose(v as AiPurpose)}>
-                    <SelectTrigger className="h-8 text-xs">
+                    <SelectTrigger className="h-8 text-xs bg-background/80">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -557,7 +623,7 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
                 <div className="space-y-1">
                   <label className="font-medium text-foreground">Chọn Model từ Catalog *</label>
                   <Select value={catalogId} onValueChange={setCatalogId}>
-                    <SelectTrigger className="h-8 text-xs">
+                    <SelectTrigger className="h-8 text-xs bg-background/80">
                       <SelectValue placeholder="Chọn model..." />
                     </SelectTrigger>
                     <SelectContent>
@@ -572,10 +638,10 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
               </div>
 
               {selectedModel && (
-                <div className="p-2.5 rounded-md bg-muted/40 border border-border/60 text-[11px] space-y-1">
-                  <div className="font-medium text-foreground flex items-center justify-between">
-                    <span>Năng lực: {selectedModel.label}</span>
-                    <Badge variant="outline" className="font-mono text-[9px]">
+                <div className="p-2.5 rounded-lg bg-muted/40 border border-border/60 text-[11px] space-y-1">
+                  <div className="font-medium text-foreground flex items-center justify-between gap-2">
+                    <span className="truncate">Năng lực: {selectedModel.label}</span>
+                    <Badge variant="outline" className="font-mono text-[9px] shrink-0">
                       {selectedModel.provider}
                     </Badge>
                   </div>
@@ -584,21 +650,24 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
                     {selectedModel.supportsStructuredOutput && <span>✓ JSON Schema</span>}
                     {selectedModel.supportsVision && <span>✓ Thị giác</span>}
                     <span>· Ngữ cảnh: {selectedModel.contextWindow?.toLocaleString() ?? "128k"} tokens</span>
-                    <span>· Giá: ${selectedModel.inputPrice}/$ {selectedModel.outputPrice} cho 1M tokens</span>
+                    <span>· Giá: ${selectedModel.inputPrice}/${selectedModel.outputPrice} / 1M tokens</span>
                   </div>
                 </div>
               )}
+            </div>
 
+            {/* Khối 2: Khoá API & Endpoint */}
+            <div className="rounded-xl border border-border/70 bg-card/70 p-3.5 space-y-3 shadow-2xs">
               <div className="space-y-1">
                 <label className="font-medium text-foreground">
-                  Khoá API (API Key) {editingConfig && <span className="text-muted-foreground">(để trống nếu giữ nguyên)</span>}
+                  Khoá API (API Key) {editingConfig && <span className="text-muted-foreground font-normal">(để trống nếu giữ nguyên)</span>}
                 </label>
                 <Input
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   placeholder={editingConfig ? "••••••••••••••••••••••••" : "Nhập khoá API bí mật..."}
-                  className="h-8 text-xs font-mono"
+                  className="h-8 text-xs font-mono bg-background/80"
                 />
               </div>
 
@@ -610,11 +679,14 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
                   placeholder="https://api.openai.com/v1 hoặc http://localhost:11434"
-                  className="h-8 text-xs font-mono"
+                  className="h-8 text-xs font-mono bg-background/80"
                 />
               </div>
+            </div>
 
-              <div className="grid grid-cols-3 gap-2">
+            {/* Khối 3: Thông số & Tuỳ chọn */}
+            <div className="rounded-xl border border-border/70 bg-card/70 p-3.5 space-y-3 shadow-2xs">
+              <div className="grid grid-cols-1 @[400px]:grid-cols-3 gap-2.5">
                 <div className="space-y-1">
                   <label className="font-medium text-foreground">Nhiệt độ (Temp)</label>
                   <Input
@@ -624,7 +696,7 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
                     max="2"
                     value={temperature}
                     onChange={(e) => setTemperature(e.target.value)}
-                    className="h-8 text-xs"
+                    className="h-8 text-xs bg-background/80"
                     disabled={selectedModel?.supportsTemperature === false}
                   />
                 </div>
@@ -636,7 +708,7 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
                     step="256"
                     value={maxOutputTokens}
                     onChange={(e) => setMaxOutputTokens(e.target.value)}
-                    className="h-8 text-xs font-mono"
+                    className="h-8 text-xs font-mono bg-background/80"
                   />
                 </div>
 
@@ -647,85 +719,90 @@ export function AiConfigsTab({ workspaceId, canEdit }: AiConfigsTabProps) {
                     step="1000"
                     value={timeoutMs}
                     onChange={(e) => setTimeoutMs(e.target.value)}
-                    className="h-8 text-xs font-mono"
+                    className="h-8 text-xs font-mono bg-background/80"
                   />
                 </div>
               </div>
 
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center gap-2">
+              <div className="space-y-2 pt-1 border-t border-border/50">
+                <div className="flex items-start gap-2">
                   <Checkbox
                     id="promptCache"
                     checked={promptCacheEnabled}
                     onCheckedChange={(c) => setPromptCacheEnabled(c === true)}
                     disabled={selectedModel?.cacheMode === "NONE"}
+                    className="mt-0.5"
                   />
-                  <label htmlFor="promptCache" className="text-xs text-foreground cursor-pointer">
-                    Bật Prompt Caching tĩnh (tiết kiệm đến 75% chi phí đầu vào theo TableCalendar)
+                  <label htmlFor="promptCache" className="text-xs text-foreground cursor-pointer leading-snug">
+                    Bật Prompt Caching tĩnh (tiết kiệm đến 75% chi phí đầu vào)
                   </label>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <Checkbox
                     id="isDefault"
                     checked={isDefault}
                     onCheckedChange={(c) => setIsDefault(c === true)}
+                    className="mt-0.5"
                   />
-                  <label htmlFor="isDefault" className="text-xs text-foreground cursor-pointer">
+                  <label htmlFor="isDefault" className="text-xs text-foreground cursor-pointer leading-snug">
                     Đặt làm cấu hình mặc định cho mục đích này ({PURPOSE_META[purpose].label})
                   </label>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <Checkbox
                     id="isActive"
                     checked={isActive}
                     onCheckedChange={(c) => setIsActive(c === true)}
+                    className="mt-0.5"
                   />
-                  <label htmlFor="isActive" className="text-xs text-foreground cursor-pointer">
+                  <label htmlFor="isActive" className="text-xs text-foreground cursor-pointer leading-snug">
                     Kích hoạt sử dụng cấu hình này
                   </label>
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 pt-1 border-t border-border/50">
                 <label className="font-medium text-foreground">Ghi chú nội bộ</label>
                 <Input
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Ghi chú về tài khoản, hạn mức thanh toán..."
-                  className="h-8 text-xs"
+                  className="h-8 text-xs bg-background/80"
                 />
               </div>
             </div>
+          </div>
 
-            <DialogFooter className="pt-2 border-t border-border/60">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setCreateOpen(false);
-                  setEditingConfig(null);
-                }}
-              >
-                Huỷ
-              </Button>
-              <Button
-                type="submit"
-                size="sm"
-                disabled={createMut.isPending || updateMut.isPending}
-                className="gap-1"
-              >
-                {(createMut.isPending || updateMut.isPending) && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                )}
-                <span>{editingConfig ? "Lưu thay đổi" : "Tạo cấu hình"}</span>
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+          {/* Sticky Footer */}
+          <div className="px-4 sm:px-5 py-3 border-t border-border/60 bg-muted/15 flex items-center justify-end gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => {
+                setCreateOpen(false);
+                setEditingConfig(null);
+              }}
+            >
+              Huỷ
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={createMut.isPending || updateMut.isPending}
+              className="h-8 text-xs gap-1.5"
+            >
+              {(createMut.isPending || updateMut.isPending) && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              )}
+              <span>{editingConfig ? "Lưu thay đổi" : "Tạo cấu hình"}</span>
+            </Button>
+          </div>
+        </form>
+      </SideDetailPanel>
 
       {/* Xác nhận xoá */}
       <AlertDialog open={Boolean(deleteId)} onOpenChange={(o) => !o && setDeleteId(null)}>

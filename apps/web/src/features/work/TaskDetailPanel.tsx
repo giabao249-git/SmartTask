@@ -28,17 +28,48 @@ export function TaskDetailPanel({ taskId, project, onClose }: TaskDetailPanelPro
   }, []);
 
   const router = useRouter();
+  const panelRef = React.useRef<HTMLElement>(null);
   const { panelWidth, isDragging, handlePointerDown, resetWidth } = useResizablePanel();
   const q = useTask(taskId);
 
   React.useEffect(() => {
     if (!taskId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      if (e.defaultPrevented) return;
+      if (
+        document.querySelector(
+          '[data-radix-popper-content-wrapper], [role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"]), [role="listbox"]:not([data-state="closed"])',
+        )
+      ) {
+        return;
+      }
+      onClose();
+    };
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (isDragging) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (panelRef.current?.contains(target)) return;
+      // Click trực tiếp vào thanh cảnh báo nổi hoặc toast thì không đóng TaskDetailPanel
+      if (target.closest('[data-burnout-floating="true"], [data-workload-floating="true"], [data-sonner-toaster]')) return;
+      // Nếu đang có popover/select/dropdown/dialog đang mở (vd: đang đóng AssigneePicker) thì không đóng TaskDetailPanel
+      if (
+        document.querySelector(
+          '[data-radix-popper-content-wrapper], [role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"]), [role="listbox"]:not([data-state="closed"])',
+        )
+      ) {
+        return;
+      }
+      onClose();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [taskId, onClose]);
+    document.addEventListener("pointerdown", onPointerDownOutside);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDownOutside);
+    };
+  }, [taskId, isDragging, onClose]);
 
   if (!mounted) return null;
 
@@ -46,6 +77,7 @@ export function TaskDetailPanel({ taskId, project, onClose }: TaskDetailPanelPro
     <AnimatePresence>
       {taskId ? (
         <motion.aside
+          ref={panelRef}
           key="task-detail-side-panel"
           initial={{ x: "100%", opacity: 0.8 }}
           animate={{ x: 0, opacity: 1 }}

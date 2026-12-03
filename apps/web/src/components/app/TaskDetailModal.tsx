@@ -42,11 +42,11 @@ import { UserAvatar } from "@/components/app/UserAvatar";
 import { PriorityBadge } from "@/components/app/PriorityBadge";
 import { api, describeError, isApiError } from "@/lib/api";
 
-import type { AssignmentImpactResult, ProjectDetail, TaskDetail, TaskListItem, TaskPriority } from "@/lib/types";
+import type { ProjectDetail, TaskDetail, TaskListItem, TaskPriority } from "@/lib/types";
 import { sprintStatusLabel } from "@/lib/status";
 import { useSprints } from "@/lib/hooks/queries";
 import { useCheckAssignment, useProjectWorkload } from "@/lib/hooks/analytics";
-import { BurnoutAssignDialog } from "./BurnoutAssignDialog";
+import { openBurnoutPrompt } from "./BurnoutAssignDialog";
 import { TaskTypeBadge } from "./TaskTypeBadge";
 import { DerivedBugs, OriginPicker, ReviewCard, WorklogPanel } from "./TaskWorklog";
 import { AssigneePicker, LabelPicker, SkillPicker } from "./TaskFieldPickers";
@@ -159,11 +159,6 @@ export function TaskDetailBody({
   const sprints = useSprints(project.id);
   const workload = useProjectWorkload(project.id, 1);
   const checkAssignment = useCheckAssignment(project.id);
-  const [burnoutModal, setBurnoutModal] = React.useState<{
-    impact: AssignmentImpactResult;
-    pendingUserIds: string[];
-    addedIds: string[];
-  } | null>(null);
   const workloadByUser = React.useMemo(() => {
     const map: Record<string, { utilization: number; level: string; riskLabel?: string }> = {};
     for (const u of workload.data?.users ?? []) {
@@ -473,6 +468,7 @@ export function TaskDetailBody({
                 value={task.assignees.map((a) => a.id)}
                 members={project.members}
                 workloadByUser={workloadByUser}
+                blockOverloaded={!project.canManage}
                 disabled={!project.canEdit || isSaving("assignees") || checkAssignment.isPending}
                 onChange={(userIds) => {
                   const prevIds = new Set(task.assignees.map((a) => a.id));
@@ -503,7 +499,66 @@ export function TaskDetailBody({
                     })
                     .then((impact) => {
                       if (impact.hasWarning) {
-                        setBurnoutModal({ impact, pendingUserIds: userIds, addedIds });
+                        if (!project.canManage) {
+                          const warned = impact.targets.filter((t) => t.isWarning || t.isBurnout);
+                          const names = (warned.length ? warned : impact.targets)
+                            .map((t) => `${t.shortName ?? t.fullName} (${Math.round(t.utilizationAfter * 100)}%)`)
+                            .join(", ");
+                          toast.error(`Không thể gán cho ${names}`, {
+                            description: "Nhận việc này sẽ vượt ngưỡng tải / nguy cơ Burnout. Chỉ PM mới có quyền giao vượt tải.",
+                          });
+                          return;
+                        }
+                        const taskId = task.id;
+                        const projectId = project.id;
+                        const taskLabel = `${task.key} · ${task.title}`;
+                        const fallbackVersion = versionRef.current;
+                        const applyAssigneesDetached = async (finalIds: string[], successMsg: string) => {
+                          try {
+                            const cached = qc.getQueryData<TaskDetail>(["tasks", taskId]);
+                            const ver = cached?.version ?? fallbackVersion;
+                            const updated = await api.put<TaskDetail>(`/tasks/${taskId}/assignees`, {
+                              version: ver,
+                              userIds: finalIds,
+                            });
+                            qc.setQueryData(["tasks", taskId], updated);
+                            void qc.invalidateQueries({ queryKey: ["projects", projectId, "tasks"] });
+                            void qc.invalidateQueries({ queryKey: ["projects", projectId, "workload"] });
+                            toast.success(successMsg);
+                          } catch (err) {
+                            toast.error("Cập nhật người thực hiện thất bại", {
+                              description: describeError(err).message,
+                            });
+                            throw err;
+                          }
+                        };
+                        openBurnoutPrompt({
+                          impact,
+                          taskLabel,
+                          onReallocate: async (cand) => {
+                            const warnedSet = new Set(
+                              impact.targets
+                                .filter((t) => t.isWarning || t.isBurnout)
+                                .map((t) => t.userId),
+                            );
+                            const nextIds = Array.from(
+                              new Set([
+                                ...userIds.filter((id) => !warnedSet.has(id)),
+                                cand.userId,
+                              ]),
+                            );
+                            await applyAssigneesDetached(
+                              nextIds,
+                              `Đã tái phân bổ ${task.key} sang ${cand.shortName ?? cand.fullName}`,
+                            );
+                          },
+                          onProceedAnyway: async () => {
+                            await applyAssigneesDetached(
+                              userIds,
+                              `Đã giao ${task.key} (chấp nhận cảnh báo tải)`,
+                            );
+                          },
+                        });
                       } else {
                         commit(userIds);
                       }
@@ -1009,52 +1064,6 @@ export function TaskDetailBody({
           </Tabs>
         </div>
       </div>
-
-      <BurnoutAssignDialog
-        open={!!burnoutModal}
-        onOpenChange={(o) => {
-          if (!o) setBurnoutModal(null);
-        }}
-        impact={burnoutModal?.impact ?? null}
-        taskLabel={`${task.key} · ${task.title}`}
-        busy={isSaving("assignees")}
-        onReallocate={(cand) => {
-          if (!burnoutModal) return;
-          const warnedSet = new Set(
-            burnoutModal.impact.targets
-              .filter((t) => t.isWarning || t.isBurnout)
-              .map((t) => t.userId),
-          );
-          const nextIds = Array.from(
-            new Set([
-              ...burnoutModal.pendingUserIds.filter((id) => !warnedSet.has(id)),
-              cand.userId,
-            ]),
-          );
-          setBurnoutModal(null);
-          enqueue("assignees", `Tái phân bổ sang ${cand.shortName ?? cand.fullName}`, (version) =>
-            m.assignees
-              .mutateAsync({ id: task.id, version, userIds: nextIds })
-              .then((updated) => {
-                void qc.invalidateQueries({ queryKey: ["projects", project.id, "workload"] });
-                return updated;
-              }),
-          );
-        }}
-        onProceedAnyway={() => {
-          if (!burnoutModal) return;
-          const ids = burnoutModal.pendingUserIds;
-          setBurnoutModal(null);
-          enqueue("assignees", "Đổi người thực hiện", (version) =>
-            m.assignees
-              .mutateAsync({ id: task.id, version, userIds: ids })
-              .then((updated) => {
-                void qc.invalidateQueries({ queryKey: ["projects", project.id, "workload"] });
-                return updated;
-              }),
-          );
-        }}
-      />
     </>
   );
 }

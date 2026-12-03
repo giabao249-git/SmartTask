@@ -537,6 +537,18 @@ export class AiConfigService implements OnModuleInit {
     });
     if (!row || !row.workspaceId) throw AppError.notFound({ id });
 
+    // Platform Admin (isSuperAdmin / ROOT_ADMIN) có toàn quyền quản trị cấu hình AI
+    const actor = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { isSuperAdmin: true, platformRole: true, isActive: true },
+    });
+    if (
+      actor?.isActive &&
+      (actor.isSuperAdmin || actor.platformRole === PlatformRole.ROOT_ADMIN)
+    ) {
+      return row;
+    }
+
     // Hỗ trợ BYOK cá nhân: Người tạo được toàn quyền sửa/xóa/gọi thử cấu hình của chính mình
     if (row.createdById === userId) {
       await this.wsAccess.assertRole(userId, row.workspaceId, [
