@@ -18,7 +18,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Plus, MoreHorizontal, AlertTriangle, Filter, Loader2, ChevronDown, Copy, Trash2, UserPlus, Flag, CalendarDays, Maximize2, Zap, Sparkles, RefreshCw } from "lucide-react";
+import { Plus, MoreHorizontal, AlertTriangle, Filter, Loader2, ChevronDown, Copy, Trash2, UserPlus, Flag, CalendarDays, Maximize2, Zap, Sparkles, RefreshCw, Clock, X, Check } from "lucide-react";
 
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -44,7 +44,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TaskCard, taskKeyOf } from "@/components/app/TaskCard";
-import { BurnoutAssignDialog } from "@/components/app/BurnoutAssignDialog";
+import { openBurnoutPrompt } from "@/components/app/BurnoutAssignDialog";
 import { AssigneePicker, LabelPicker, SkillPicker } from "@/components/app/TaskFieldPickers";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useWorkDetail } from "@/features/work/work-detail-context";
@@ -59,7 +59,7 @@ import { useCurrentProject } from "@/lib/hooks/use-project";
 import { useWorkFilters } from "@/features/work/filters";
 import { useWorkSelection } from "@/features/work/selection";
 import { Checkbox } from "@/components/ui/checkbox";
-import type { AssignmentImpactResult, BoardColumn, ProjectDetail, ProposalView, TaskListItem } from "@/lib/types";
+import type { BoardColumn, ProjectDetail, ProposalView, TaskListItem } from "@/lib/types";
 import { TASK_TYPES, typeToHint, typeToLabel } from "@/lib/status";
 import { parseQuickTask, type QuickParseDicts, type QuickParseResult } from "@smarttask/shared";
 import { useSkills } from "@/lib/hooks/queries";
@@ -177,12 +177,6 @@ export function KanbanBoard() {
     }
     return map;
   }, [workload.data]);
-  const [burnoutPrompt, setBurnoutPrompt] = React.useState<{
-    impact: AssignmentImpactResult;
-    taskLabel: string;
-    onProceed: () => void;
-    onReallocate: (userId: string, userName: string) => void;
-  } | null>(null);
   useBoardRealtime(project.id, {
     selfId: auth.user?.id,
     onTaskEvent: (ev, p) => {
@@ -196,8 +190,11 @@ export function KanbanBoard() {
     if (tasksQuery.data) setLocal(tasksQuery.data);
   }, [tasksQuery.data]);
   const [activeTask, setActiveTask] = React.useState<TaskListItem | null>(null);
-  const { openTask } = useWorkDetail();
+  const { selectedTaskId, openTask, closeTask } = useWorkDetail();
   const [createOpen, setCreateOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (selectedTaskId) setCreateOpen(false);
+  }, [selectedTaskId]);
   const [selectedColumnId, setSelectedColumnId] = React.useState<string>("");
   /** Cột nào đang mở ô tạo nhanh (mỗi lúc chỉ một). */
   const [composerColId, setComposerColId] = React.useState<string | null>(null);
@@ -214,6 +211,7 @@ export function KanbanBoard() {
       priority?: string;
       assigneeId?: string;
       assigneeName?: string;
+      assigneeAvatar?: string | null;
       selected: boolean;
     }>
   >([]);
@@ -286,6 +284,7 @@ export function KanbanBoard() {
               priority: t.priority,
               assigneeId: uid,
               assigneeName: mem ? (mem.shortName ?? mem.fullName) : undefined,
+              assigneeAvatar: mem?.avatarUrl ?? null,
               selected: true,
             };
           })
@@ -349,10 +348,11 @@ export function KanbanBoard() {
 
   const openCreateDialog = React.useCallback(
     (colId?: string) => {
+      closeTask();
       setSelectedColumnId(colId || columns[0]?.id || "");
       setCreateOpen(true);
     },
-    [columns],
+    [closeTask, columns],
   );
 
   /**
@@ -408,28 +408,6 @@ export function KanbanBoard() {
   }, [compose, project.canEdit, openCreateDialog, openComposer, params, router]);
 
 
-
-  const handleClaimTask = React.useCallback(
-    (task: TaskListItem) => {
-      const currentUserId = auth.user?.id;
-      if (!currentUserId) {
-        toast.error("Vui lòng đăng nhập để nhận việc");
-        return;
-      }
-      mut.update.mutate(
-        { id: task.id, version: task.version, patch: { assigneeId: currentUserId } },
-        {
-          onSuccess: () => {
-            toast.success(`Bạn đã nhận task ${taskKeyOf(project.key, task)}`);
-          },
-          onError: (err) => {
-            toast.error("Không thể nhận task", { description: describeError(err).message });
-          },
-        },
-      );
-    },
-    [auth.user?.id, mut.update, project.key],
-  );
 
   /**
    * Thao tác nhanh trên thẻ (docs 02/05 §B3) — dùng lại đúng các mutation đã có, mang `version`
@@ -526,16 +504,24 @@ export function KanbanBoard() {
         })
         .then((impact) => {
           if (impact.hasWarning) {
-            setBurnoutPrompt({
+            if (!project.canManage) {
+              const warned = impact.targets.filter((t) => t.isWarning || t.isBurnout);
+              const names = (warned.length ? warned : impact.targets)
+                .map((t) => `${t.shortName ?? t.fullName} (${Math.round(t.utilizationAfter * 100)}%)`)
+                .join(", ");
+              toast.error(`Không thể gán cho ${names}`, {
+                description: "Nhận việc này sẽ vượt ngưỡng tải / nguy cơ Burnout. Chỉ PM mới có quyền giao vượt tải.",
+              });
+              return;
+            }
+            openBurnoutPrompt({
               impact,
               taskLabel: `${taskKeyOf(project.key, task)} · ${task.title}`,
-              onProceed: () => {
-                setBurnoutPrompt(null);
+              onProceedAnyway: () => {
                 commitQuickAssign(task, userIds, what);
               },
-              onReallocate: (uid, uname) => {
-                setBurnoutPrompt(null);
-                commitQuickAssign(task, [uid], `Đã tái phân bổ sang ${uname}`);
+              onReallocate: (cand) => {
+                commitQuickAssign(task, [cand.userId], `Đã tái phân bổ sang ${cand.shortName ?? cand.fullName}`);
               },
             });
           } else {
@@ -544,7 +530,19 @@ export function KanbanBoard() {
         })
         .catch(() => commitQuickAssign(task, userIds, what));
     },
-    [checkAssignment, commitQuickAssign, project.key],
+    [checkAssignment, commitQuickAssign, project.canManage, project.key],
+  );
+
+  const handleClaimTask = React.useCallback(
+    (task: TaskListItem) => {
+      const currentUserId = auth.user?.id;
+      if (!currentUserId) {
+        toast.error("Vui lòng đăng nhập để nhận việc");
+        return;
+      }
+      quickAssign(task, [currentUserId], `Bạn đã nhận task ${taskKeyOf(project.key, task)}`);
+    },
+    [auth.user?.id, project.key, quickAssign],
   );
 
   const [confirmDelete, setConfirmDelete] = React.useState<TaskListItem | null>(null);
@@ -1040,7 +1038,8 @@ export function KanbanBoard() {
           resetCreateForm();
         }}
         ariaLabel="Tạo việc"
-        contentClassName="p-5 sm:p-6"
+        showCloseButton={false}
+        contentClassName="p-0 flex flex-col overflow-hidden"
       >
           <form
             onSubmit={(e) => {
@@ -1092,17 +1091,25 @@ export function KanbanBoard() {
                 })
                 .then((impact) => {
                   if (impact.hasWarning) {
-                    setBurnoutPrompt({
+                    if (!project.canManage) {
+                      const warned = impact.targets.filter((t) => t.isWarning || t.isBurnout);
+                      const names = (warned.length ? warned : impact.targets)
+                        .map((t) => `${t.shortName ?? t.fullName} (${Math.round(t.utilizationAfter * 100)}%)`)
+                        .join(", ");
+                      toast.error(`Không thể gán cho ${names}`, {
+                        description: "Nhận việc này sẽ vượt ngưỡng tải / nguy cơ Burnout. Vui lòng chọn người khác hoặc bỏ trống người làm.",
+                      });
+                      return;
+                    }
+                    openBurnoutPrompt({
                       impact,
                       taskLabel: title,
-                      onProceed: () => {
-                        setBurnoutPrompt(null);
+                      onProceedAnyway: () => {
                         submitCreate(newAssignees);
                       },
-                      onReallocate: (uid) => {
-                        setBurnoutPrompt(null);
-                        setNewAssignees([uid]);
-                        submitCreate([uid]);
+                      onReallocate: (cand) => {
+                        setNewAssignees([cand.userId]);
+                        submitCreate([cand.userId]);
                       },
                     });
                   } else {
@@ -1111,278 +1118,464 @@ export function KanbanBoard() {
                 })
                 .catch(() => submitCreate(newAssignees));
             }}
-            className="space-y-4"
+            className="flex flex-col h-full min-h-0"
           >
-            <div className="space-y-1 pr-8">
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-foreground">Tạo việc</h2>
-                <kbd className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-muted text-muted-foreground border">
+            {/* Sticky Header đồng bộ với TaskDetailBody */}
+            <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-border/60 bg-muted/15 space-y-2 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                <Badge variant="outline" className="font-mono text-xs font-semibold bg-primary/10 text-primary border-primary/25 px-2 py-0.5">
+                  Tạo việc mới
+                </Badge>
+                <Badge variant="outline" className="text-[10px]">
+                  {createSprintLabel}
+                </Badge>
+                <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-muted text-muted-foreground border">
                   Phím C
                 </kbd>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="ml-auto h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-muted shrink-0"
+                  aria-label="Đóng panel (Esc)"
+                  title="Đóng panel (Esc)"
+                  onClick={() => {
+                    setCreateOpen(false);
+                    resetCreateForm();
+                  }}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
               </div>
-              <p className="text-xs text-muted-foreground">
-                Tạo việc mới vào {createSprintLabel}.
-              </p>
+
+              <Input
+                name="title"
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                placeholder="Nhập tiêu đề công việc (VD: Xây dựng cổng thanh toán VNPay)..."
+                className="text-base sm:text-lg font-semibold tracking-tight h-10 border-transparent bg-transparent hover:bg-muted/60 focus-visible:bg-background focus-visible:border-border px-2 -mx-2 rounded-lg transition-colors"
+                required={wbsTasks.length === 0}
+                minLength={1}
+                maxLength={200}
+                autoFocus
+              />
             </div>
 
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-medium text-foreground mb-1 block">
-                  Tiêu đề công việc <span className="text-destructive">*</span>
-                </label>
-                <Input
-                  name="title"
-                  value={draftTitle}
-                  onChange={(e) => setDraftTitle(e.target.value)}
-                  placeholder="Ví dụ: Xây dựng cổng thanh toán VNPay và Momo..."
-                  className="text-xs h-9"
-                  required={wbsTasks.length === 0}
-                  minLength={1}
-                  maxLength={200}
-                  autoFocus
-                />
+            {/* Thân cuộn dọc @container đồng bộ với TaskDetailBody */}
+            <div className="@container flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 text-xs">
+              {/* KHỐI 1: Thuộc tính công việc (Quick Properties) — dùng @container giống màn Chi tiết */}
+              <div className="rounded-xl border border-border/70 bg-card/70 p-3 sm:p-4 shadow-2xs space-y-3 overflow-hidden">
+                <div className="grid grid-cols-1 @[540px]:grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                  <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                    <label className="text-[11px] font-medium text-muted-foreground truncate">Trạng thái</label>
+                    <div className="min-w-0 w-full">
+                      <Select name="columnId" value={selectedColumnId} onValueChange={setSelectedColumnId}>
+                        <SelectTrigger className="h-8 text-xs bg-background/80">
+                          <SelectValue placeholder="Chọn cột" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {columns.map((c) => (
+                            <SelectItem key={c.id} value={c.id} className="text-xs">
+                              {c.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                    <label className="text-[11px] font-medium text-muted-foreground truncate">Người làm</label>
+                    <div className="min-w-0 w-full">
+                      <AssigneePicker value={newAssignees} members={project.members} workloadByUser={workloadByUser} disabled={mut.create.isPending} blockOverloaded={!project.canManage} onChange={setNewAssignees} />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                    <label className="text-[11px] font-medium text-muted-foreground truncate">Loại việc</label>
+                    <div className="min-w-0 w-full">
+                      <Select name="type" defaultValue="TASK">
+                        <SelectTrigger className="h-8 text-xs bg-background/80">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {TASK_TYPES.map((t) => (
+                            <SelectItem key={t} value={t} className="text-xs" title={typeToHint(t)}>
+                              {typeToLabel(t)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                    <label className="text-[11px] font-medium text-muted-foreground truncate">Ưu tiên</label>
+                    <div className="min-w-0 w-full">
+                      <Select name="priority" defaultValue="MEDIUM">
+                        <SelectTrigger className="h-8 text-xs bg-background/80">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="LOW" className="text-xs">Thấp</SelectItem>
+                          <SelectItem value="MEDIUM" className="text-xs">Trung bình</SelectItem>
+                          <SelectItem value="HIGH" className="text-xs">Cao</SelectItem>
+                          <SelectItem value="URGENT" className="text-xs" title="Mức quan trọng cao nhất — gấp về thời gian thì dùng cờ Khẩn trong chi tiết công việc">
+                            Rất cao
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                    <label className="text-[11px] font-medium text-muted-foreground truncate">Hạn chót</label>
+                    <div className="min-w-0 w-full">
+                      <Input name="dueDate" type="date" className="h-8 text-xs bg-background/80 px-2 min-w-0" />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                    <label className="text-[11px] font-medium text-muted-foreground truncate">Ước lượng</label>
+                    <div className="relative min-w-0 w-full">
+                      <Input name="estimateHours" type="number" step="0.5" min={0} placeholder="—" className="h-8 text-xs font-mono pr-6 bg-background/80" />
+                      <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground font-mono">
+                        h
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Thuộc tính mở rộng (Nhãn, Kỹ năng, Độ khó, Ngày bắt đầu) */}
+                <Collapsible open={moreOpen} onOpenChange={setMoreOpen}>
+                  <div className="flex items-center justify-between pt-2 border-t border-border/40">
+                    <CollapsibleTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground gap-1 -ml-1"
+                      >
+                        <span>Kỹ năng, Nhãn &amp; Lịch</span>
+                        {newLabels.length + newSkills.length > 0 && (
+                          <Badge variant="secondary" className="text-[10px] px-1 py-0 font-mono h-4 ml-1">
+                            {newLabels.length + newSkills.length}
+                          </Badge>
+                        )}
+                        <ChevronDown className={cn("h-3 w-3 ml-0.5 transition-transform", moreOpen && "rotate-180")} />
+                      </Button>
+                    </CollapsibleTrigger>
+                  </div>
+                  <CollapsibleContent className="pt-2.5">
+                    <div className="grid grid-cols-1 @[540px]:grid-cols-2 gap-x-4 gap-y-2.5">
+                      <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                        <label className="text-[11px] font-medium text-muted-foreground truncate">Nhãn</label>
+                        <div className="min-w-0 w-full">
+                          <LabelPicker value={newLabels} labels={project.labels} disabled={mut.create.isPending} onChange={setNewLabels} />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                        <label className="text-[11px] font-medium text-muted-foreground truncate">Kỹ năng</label>
+                        <div className="min-w-0 w-full">
+                          <SkillPicker value={newSkills} workspaceId={project.workspaceId} disabled={mut.create.isPending} onChange={setNewSkills} />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                        <label className="text-[11px] font-medium text-muted-foreground truncate">Độ khó</label>
+                        <div className="min-w-0 w-full">
+                          <Select name="difficulty" defaultValue="3">
+                            <SelectTrigger className="h-8 text-xs bg-background/80">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {[1, 2, 3, 4, 5].map((d) => (
+                                <SelectItem key={d} value={String(d)} className="text-xs">
+                                  Mức {d}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-2 min-w-0">
+                        <label className="text-[11px] font-medium text-muted-foreground truncate">Bắt đầu</label>
+                        <div className="min-w-0 w-full">
+                          <Input name="startDate" type="date" className="h-8 text-xs bg-background/80 px-2 min-w-0" />
+                        </div>
+                      </div>
+                    </div>
+                  </CollapsibleContent>
+                </Collapsible>
               </div>
 
-              <div>
-                <label className="text-xs font-medium text-foreground mb-1 block">
-                  Mô tả chi tiết (tuỳ chọn)
+              {/* KHỐI 2: Mô tả công việc */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground block">
+                  Mô tả công việc
                 </label>
                 <Textarea
                   name="description"
                   value={draftDesc}
                   onChange={(e) => setDraftDesc(e.target.value)}
                   placeholder="Ghi chú thêm yêu cầu, checklist hoặc tiêu chí nghiệm thu..."
-                  className="text-xs min-h-[65px] resize-none"
+                  className="text-xs min-h-[76px] rounded-xl bg-background/80 resize-y"
                   maxLength={2000}
                 />
               </div>
 
-              {/* Khối AI Phân rã WBS */}
-              <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-100 dark:border-indigo-900/50">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                  <span className="text-[11px]">Công việc lớn cần bẻ nhỏ thành nhiều việc kỹ thuật?</span>
+              {/* KHỐI 3: AI Phân rã WBS */}
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-muted/40 border border-border/80">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-7 w-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <Sparkles className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-foreground leading-tight">Phân rã bằng AI</div>
+                    <p className="text-[11px] text-muted-foreground leading-snug truncate">
+                      Tách việc lớn thành các việc kỹ thuật kèm ước lượng &amp; gợi ý người làm
+                    </p>
+                  </div>
                 </div>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant={wbsTasks.length > 0 ? "outline" : "secondary"}
                   size="sm"
                   disabled={decomposeLoading || !draftTitle.trim()}
                   onClick={handleDecompose}
-                  className="h-7 text-xs gap-1.5 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 shadow-sm shrink-0"
+                  className="h-7 px-2.5 text-xs gap-1.5 shrink-0 font-medium"
                 >
                   {decomposeLoading ? (
                     <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Sparkles className="h-3.5 w-3.5" />
                   )}
-                  <span>Phân rã</span>
+                  <span>{wbsTasks.length > 0 ? "Phân rã lại" : "Phân rã"}</span>
                 </Button>
               </div>
 
               {/* Danh sách công việc phân rã được xem trước (WBS Preview) */}
-              {wbsTasks.length > 0 && (
-                <div className="p-3 rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-950 dark:text-indigo-200">
-                      <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                      <span>Đề xuất phân rã ({wbsTasks.filter((t) => t.selected).length}/{wbsTasks.length} việc con):</span>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 text-[11px] text-muted-foreground hover:text-foreground"
-                      onClick={() => setWbsTasks([])}
-                    >
-                      Bỏ phân rã
-                    </Button>
-                  </div>
-                  <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
-                    {wbsTasks.map((item, idx) => (
-                      <div
-                        key={item.draftKey || idx}
-                        className={cn(
-                          "flex items-center gap-2 p-2 rounded border text-xs transition-colors",
-                          item.selected
-                            ? "bg-background/90 border-indigo-200/80 dark:border-indigo-900/60 shadow-xs"
-                            : "bg-muted/30 border-border/40 opacity-60"
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={item.selected}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setWbsTasks((prev) =>
-                              prev.map((t, i) => (i === idx ? { ...t, selected: checked } : t))
-                            );
-                          }}
-                          className="rounded border-border text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5"
-                        />
-                        <input
-                          type="text"
-                          value={item.title}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setWbsTasks((prev) =>
-                              prev.map((t, i) => (i === idx ? { ...t, title: val } : t))
-                            );
-                          }}
-                          className="flex-1 bg-transparent border-0 p-0 text-xs font-medium focus:outline-none focus:ring-0 text-foreground"
-                        />
-                        {item.assigneeName && (
-                          <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-normal shrink-0 max-w-[100px] truncate">
-                            {item.assigneeName}
+              {wbsTasks.length > 0 && (() => {
+                const selectedCount = wbsTasks.filter((t) => t.selected).length;
+                const totalHours = wbsTasks
+                  .filter((t) => t.selected)
+                  .reduce((sum, t) => sum + (Number(t.estimateHours) || 0), 0);
+                const allSelected = selectedCount === wbsTasks.length;
+
+                return (
+                  <div className="rounded-xl border border-border/80 bg-muted/20 overflow-hidden">
+                    <div className="px-3 py-2 bg-muted/45 border-b border-border/60 flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-foreground">Đề xuất phân rã</span>
+                        <Badge variant="secondary" className="text-[10px] font-mono px-1.5 py-0 h-4.5">
+                          {selectedCount}/{wbsTasks.length} việc
+                        </Badge>
+                        {totalHours > 0 && (
+                          <Badge variant="outline" className="text-[10px] font-mono px-1.5 py-0 h-4.5 bg-background">
+                            {Math.round(totalHours * 10) / 10}h
                           </Badge>
                         )}
-                        <div className="flex items-center gap-1 shrink-0">
-                          <input
-                            type="number"
-                            step="0.5"
-                            min="0"
-                            value={item.estimateHours ?? ""}
-                            placeholder="0"
-                            onChange={(e) => {
-                              const val = parseFloat(e.target.value);
-                              setWbsTasks((prev) =>
-                                prev.map((t, i) =>
-                                  i === idx ? { ...t, estimateHours: isNaN(val) ? undefined : val } : t
-                                )
-                              );
-                            }}
-                            className="w-12 text-right bg-muted/60 rounded px-1 py-0.5 text-xs font-mono border border-border/40 focus:outline-none"
-                          />
-                          <span className="text-[11px] text-muted-foreground">h</span>
-                        </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                          onClick={() =>
+                            setWbsTasks((prev) => prev.map((t) => ({ ...t, selected: !allSelected })))
+                          }
+                        >
+                          {allSelected ? "Bỏ chọn hết" : "Chọn hết"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                          onClick={() => setWbsTasks([])}
+                        >
+                          Bỏ phân rã
+                        </Button>
+                      </div>
+                    </div>
 
+                    <div className="p-2 space-y-2 max-h-[320px] overflow-y-auto overflow-x-hidden overscroll-contain">
+                      {wbsTasks.map((item, idx) => (
+                        <div
+                          key={item.draftKey || idx}
+                          className={cn(
+                            "rounded-lg border p-2.5 space-y-2 transition-colors min-w-0",
+                            item.selected
+                              ? "bg-card border-border/80 shadow-2xs"
+                              : "bg-muted/30 border-border/40 opacity-55"
+                          )}
+                        >
+                          {/* Dòng 1: Checkbox + STT + Tiêu đề đầy đủ */}
+                          <div className="flex items-start gap-2 min-w-0">
+                            <Checkbox
+                              checked={item.selected}
+                              onCheckedChange={(checked) => {
+                                const next = checked === true;
+                                setWbsTasks((prev) =>
+                                  prev.map((t, i) => (i === idx ? { ...t, selected: next } : t))
+                                );
+                              }}
+                              className="mt-0.5 shrink-0"
+                              aria-label={`Chọn việc ${idx + 1}`}
+                            />
+                            <span className="text-[11px] font-mono text-muted-foreground shrink-0 pt-0.5 select-none">
+                              #{idx + 1}
+                            </span>
+                            <input
+                              type="text"
+                              value={item.title}
+                              title={item.title}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setWbsTasks((prev) =>
+                                  prev.map((t, i) => (i === idx ? { ...t, title: val } : t))
+                                );
+                              }}
+                              className="flex-1 min-w-0 w-full bg-transparent border-0 px-1.5 py-0.5 -mx-1.5 -my-0.5 rounded text-xs font-medium text-foreground hover:bg-muted/50 focus:bg-muted/70 focus:outline-none transition-colors"
+                            />
+                          </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-foreground mb-1 block">Loại công việc</label>
-                  <Select name="type" defaultValue="TASK">
-                    <SelectTrigger className="text-xs h-9">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {TASK_TYPES.map((t) => (
-                        <SelectItem key={t} value={t} className="text-xs" title={typeToHint(t)}>
-                          {typeToLabel(t)}
-                        </SelectItem>
+                          {/* Dòng 2: Người phụ trách (DropdownMenu non-modal: hết giựt khung & thẳng hàng avatar) · Ưu tiên · Giờ */}
+                          <div className="pl-6 flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className="inline-flex items-center gap-1.5 h-6 max-w-[210px] px-2 rounded-full border border-border/70 bg-muted/50 hover:bg-muted text-[11px] text-foreground transition-colors cursor-pointer"
+                                  >
+                                    {item.assigneeName ? (
+                                      <>
+                                        <UserAvatar
+                                          name={item.assigneeName}
+                                          avatar={item.assigneeAvatar ?? undefined}
+                                          size="sm"
+                                          showTooltip={false}
+                                          className="h-4 w-4 text-[8px] shrink-0"
+                                        />
+                                        <span className="truncate">{item.assigneeName}</span>
+                                      </>
+                                    ) : (
+                                      <span className="text-muted-foreground truncate">Chưa giao</span>
+                                    )}
+                                    <ChevronDown className="h-3 w-3 text-muted-foreground shrink-0" />
+                                  </button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="start" className="w-52 p-1 text-xs">
+                                  <DropdownMenuItem
+                                    onSelect={() => {
+                                      setWbsTasks((prev) =>
+                                        prev.map((t, i) =>
+                                          i === idx
+                                            ? { ...t, assigneeId: undefined, assigneeName: undefined, assigneeAvatar: null }
+                                            : t
+                                        )
+                                      );
+                                    }}
+                                    className="text-xs gap-2 cursor-pointer"
+                                  >
+                                    <span className="flex-1 text-muted-foreground">Chưa giao</span>
+                                    {!item.assigneeId && <Check className="h-3.5 w-3.5 text-primary shrink-0" />}
+                                  </DropdownMenuItem>
+                                  {project.members.map((m) => {
+                                    const w = workloadByUser?.[m.id];
+                                    const pct = w ? Math.round(w.utilization * 100) : null;
+                                    const isOver = w ? w.level === "OVERLOAD" || w.level === "BURNOUT_RISK" : false;
+                                    const isFull = w ? w.level === "FULL" : false;
+                                    const blocked = !project.canManage && item.assigneeId !== m.id && (isOver || isFull);
+                                    return (
+                                      <DropdownMenuItem
+                                        key={m.id}
+                                        disabled={blocked}
+                                        onSelect={() => {
+                                          if (blocked) return;
+                                          setWbsTasks((prev) =>
+                                            prev.map((t, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...t,
+                                                    assigneeId: m.id,
+                                                    assigneeName: m.shortName ?? m.fullName,
+                                                    assigneeAvatar: m.avatarUrl ?? null,
+                                                  }
+                                                : t
+                                            )
+                                          );
+                                        }}
+                                        className="text-xs gap-2 cursor-pointer"
+                                      >
+                                        <UserAvatar
+                                          name={m.shortName ?? m.fullName}
+                                          avatar={m.avatarUrl ?? undefined}
+                                          size="sm"
+                                          showTooltip={false}
+                                          className="h-4 w-4 text-[8px] shrink-0"
+                                        />
+                                        <span className="flex-1 truncate">{m.shortName ?? m.fullName}</span>
+                                        {pct !== null && (isOver || isFull) && (
+                                          <span
+                                            className={cn(
+                                              "text-[10px] font-mono tabular-nums px-1 py-0.5 rounded shrink-0",
+                                              isOver ? "bg-rose-500/15 text-rose-600 dark:text-rose-400" : "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+                                            )}
+                                          >
+                                            {pct}%{blocked ? " · Đầy" : ""}
+                                          </span>
+                                        )}
+                                        {item.assigneeId === m.id && <Check className="h-3.5 w-3.5 text-primary shrink-0" />}
+                                      </DropdownMenuItem>
+                                    );
+                                  })}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+
+                              {item.priority && (
+                                <PriorityBadge priority={item.priority as "LOW" | "MEDIUM" | "HIGH" | "URGENT"} />
+                              )}
+                            </div>
+
+                            <label className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background px-1.5 py-0.5 shrink-0">
+                              <Clock className="h-3 w-3 text-muted-foreground shrink-0" />
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                value={item.estimateHours ?? ""}
+                                placeholder="0"
+                                aria-label={`Giờ ước lượng việc ${idx + 1}`}
+                                onChange={(e) => {
+                                  const val = parseFloat(e.target.value);
+                                  setWbsTasks((prev) =>
+                                    prev.map((t, i) =>
+                                      i === idx ? { ...t, estimateHours: isNaN(val) ? undefined : val } : t
+                                    )
+                                  );
+                                }}
+                                className="w-10 text-right bg-transparent text-xs font-mono font-medium text-foreground focus:outline-none"
+                              />
+                              <span className="text-[11px] text-muted-foreground">h</span>
+                            </label>
+                          </div>
+                        </div>
                       ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-foreground mb-1 block">Cột trạng thái</label>
-                  <Select name="columnId" value={selectedColumnId} onValueChange={setSelectedColumnId}>
-                    <SelectTrigger className="text-xs h-9">
-                      <SelectValue placeholder="Chọn cột" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {columns.map((c) => (
-                        <SelectItem key={c.id} value={c.id} className="text-xs">
-                          {c.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-medium text-foreground mb-1 block">Độ ưu tiên</label>
-                  <Select name="priority" defaultValue="MEDIUM">
-                    <SelectTrigger className="text-xs h-9">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="LOW" className="text-xs">Thấp</SelectItem>
-                      <SelectItem value="MEDIUM" className="text-xs">Trung bình</SelectItem>
-                      <SelectItem value="HIGH" className="text-xs">Cao</SelectItem>
-                      <SelectItem value="URGENT" className="text-xs" title="Mức quan trọng cao nhất — gấp về thời gian thì dùng cờ Khẩn trong chi tiết công việc">
-                        Rất cao
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-foreground mb-1 block">Ước lượng (giờ)</label>
-                  <Input name="estimateHours" type="number" step="0.5" min={0} placeholder="Ví dụ: 8" className="text-xs h-9" />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-foreground mb-1 block">Hạn chót</label>
-                  <Input name="dueDate" type="date" className="text-xs h-9" />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-foreground mb-1 block">Người thực hiện</label>
-                  <AssigneePicker value={newAssignees} members={project.members} workloadByUser={workloadByUser} disabled={mut.create.isPending} onChange={setNewAssignees} />
-                </div>
-              </div>
-
-              {/*
-                Nhãn, kỹ năng yêu cầu, độ khó, ngày bắt đầu: để sau nút thu gọn cho form khỏi dài,
-                nhưng PHẢI có mặt ở bước tạo — kỹ năng và độ khó là đầu vào của tính tải (UC-24) và
-                bảng năng lực (UC-26); tạo xong bỏ trống thì việc đó vô hình với màn Cân bằng tải.
-              */}
-              <Collapsible open={moreOpen} onOpenChange={setMoreOpen}>
-                <CollapsibleTrigger asChild>
-                  <Button type="button" variant="ghost" size="sm" className="h-7 w-full justify-between px-2 text-xs text-muted-foreground">
-                    <span>
-                      Thêm chi tiết
-                      {newLabels.length + newSkills.length > 0 && (
-                        <span className="ml-1 text-foreground">· đã đặt {newLabels.length + newSkills.length}</span>
-                      )}
-                    </span>
-                    <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", moreOpen && "rotate-180")} />
-                  </Button>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="pt-3 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-xs font-medium text-foreground mb-1 block">Nhãn</label>
-                      <LabelPicker value={newLabels} labels={project.labels} disabled={mut.create.isPending} onChange={setNewLabels} />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-foreground mb-1 block">Kỹ năng yêu cầu</label>
-                      <SkillPicker value={newSkills} workspaceId={project.workspaceId} disabled={mut.create.isPending} onChange={setNewSkills} />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-foreground mb-1 block">Độ khó (1–5)</label>
-                      <Select name="difficulty" defaultValue="3">
-                        <SelectTrigger className="text-xs h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {[1, 2, 3, 4, 5].map((d) => (
-                            <SelectItem key={d} value={String(d)} className="text-xs">
-                              {d}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-foreground mb-1 block">Ngày bắt đầu</label>
-                      <Input name="startDate" type="date" className="text-xs h-9" />
                     </div>
                   </div>
-                </CollapsibleContent>
-              </Collapsible>
+                );
+              })()}
             </div>
 
-            <div className="pt-3 border-t border-border/40 flex items-center justify-between gap-2 flex-wrap w-full">
+            {/* Sticky Footer luôn neo ở đáy panel */}
+            <div className="px-4 sm:px-5 py-3 border-t border-border/60 bg-muted/15 shrink-0 flex items-center justify-between gap-2 flex-wrap">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
+                className="h-8 text-xs"
                 onClick={() => {
                   setCreateOpen(false);
                   resetCreateForm();
@@ -1397,7 +1590,7 @@ export function KanbanBoard() {
                     size="sm"
                     disabled={isBatchCreating || wbsTasks.filter((t) => t.selected).length === 0}
                     onClick={createWbsBatch}
-                    className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium shadow-sm"
+                    className="h-8 text-xs gap-1.5 font-medium shadow-xs"
                   >
                     {isBatchCreating ? (
                       <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -1412,31 +1605,15 @@ export function KanbanBoard() {
                   variant={wbsTasks.length > 0 ? "outline" : "default"}
                   size="sm"
                   disabled={mut.create.isPending || (!draftTitle.trim() && wbsTasks.length === 0)}
-                  className="gap-1.5"
+                  className="h-8 text-xs gap-1.5"
                 >
-                  <Plus className="h-4 w-4" />
+                  <Plus className="h-3.5 w-3.5" />
                   <span>{wbsTasks.length > 0 ? "Chỉ tạo 1 việc" : "Tạo việc"}</span>
                 </Button>
               </div>
             </div>
           </form>
       </SideDetailPanel>
-
-      <BurnoutAssignDialog
-        open={!!burnoutPrompt}
-        onOpenChange={(o) => {
-          if (!o) setBurnoutPrompt(null);
-        }}
-        impact={burnoutPrompt?.impact ?? null}
-        taskLabel={burnoutPrompt?.taskLabel}
-        busy={mut.assignees.isPending || mut.create.isPending}
-        onReallocate={(cand) => {
-          burnoutPrompt?.onReallocate(cand.userId, cand.shortName ?? cand.fullName);
-        }}
-        onProceedAnyway={() => {
-          burnoutPrompt?.onProceed();
-        }}
-      />
     </div>
   );
 }

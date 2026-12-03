@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  X,
   Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -25,14 +26,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { SideDetailPanel } from "@/components/app/SideDetailPanel";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -178,6 +172,16 @@ export function AiModelsTab({ canEdit }: { canEdit: boolean }) {
       void qc.invalidateQueries({ queryKey: ["ai-config", "models"] });
       setDialogOpen(false);
       toast.success(form.id ? "Đã cập nhật model trong catalog" : "Đã thêm model vào catalog");
+    },
+    onError: (e) => toast.error(describeError(e).message),
+  });
+
+  const toggleActiveMutation = useMutation({
+    mutationFn: ({ id, isActive }: { id: string; isActive: boolean }) =>
+      api.patch<AiModelCatalogItem>(`/ai-config/models/${id}`, { isActive }),
+    onSuccess: (updated) => {
+      void qc.invalidateQueries({ queryKey: ["ai-config", "models"] });
+      toast.success(updated.isActive ? `Đã bật model ${updated.label}` : `Đã tạm tắt model ${updated.label}`);
     },
     onError: (e) => toast.error(describeError(e).message),
   });
@@ -446,7 +450,38 @@ export function AiModelsTab({ canEdit }: { canEdit: boolean }) {
 
                         {/* Status */}
                         <TableCell className="py-3">
-                          {item.isActive ? (
+                          {canEdit ? (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={item.isActive}
+                              disabled={toggleActiveMutation.isPending && toggleActiveMutation.variables?.id === item.id}
+                              onClick={() => toggleActiveMutation.mutate({ id: item.id, isActive: !item.isActive })}
+                              title={item.isActive ? "Bấm để tạm tắt model này" : "Bấm để kích hoạt model này"}
+                              className="inline-flex items-center gap-2 group cursor-pointer disabled:opacity-50"
+                            >
+                              <span
+                                className={`relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full border transition-colors ${
+                                  item.isActive
+                                    ? "bg-emerald-500 border-emerald-600/40"
+                                    : "bg-muted border-border"
+                                }`}
+                              >
+                                <span
+                                  className={`pointer-events-none block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                                    item.isActive ? "translate-x-3.5" : "translate-x-0.5"
+                                  }`}
+                                />
+                              </span>
+                              <span
+                                className={`text-[11px] font-medium ${
+                                  item.isActive ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
+                                }`}
+                              >
+                                {item.isActive ? "Kích hoạt" : "Tạm tắt"}
+                              </span>
+                            </button>
+                          ) : item.isActive ? (
                             <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/20">
                               Kích hoạt
                             </Badge>
@@ -494,82 +529,111 @@ export function AiModelsTab({ canEdit }: { canEdit: boolean }) {
         </CardContent>
       </Card>
 
-      {/* Upsert Dialog */}
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="text-base flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-primary" />
-              {form.id ? "Cập nhật Model Catalog" : "Thêm Model vào Catalog"}
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              Khai báo model đã được kiểm thử thực tế. Cờ năng lực và giá sẽ được áp dụng cho toàn bộ workspace.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium">Nhà cung cấp</label>
-                <Select
-                  value={form.provider}
-                  onValueChange={(val: AiProvider) => setForm((p) => ({ ...p, provider: val }))}
-                  disabled={Boolean(form.id)}
-                >
-                  <SelectTrigger className="h-8 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="GEMINI" className="text-xs">Google Gemini</SelectItem>
-                    <SelectItem value="OPENAI" className="text-xs">OpenAI</SelectItem>
-                    <SelectItem value="DEEPSEEK" className="text-xs">DeepSeek</SelectItem>
-                    <SelectItem value="OLLAMA" className="text-xs">Ollama Local</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium">Mã Model (ID API)</label>
-                <Input
-                  value={form.model}
-                  onChange={(e) => setForm((p) => ({ ...p, model: e.target.value }))}
-                  placeholder="gemini-2.5-flash"
-                  className="h-8 text-xs font-mono"
-                  disabled={Boolean(form.id)}
-                />
-              </div>
+      {/* Side Panel Thêm / Cập nhật Model Catalog */}
+      <SideDetailPanel
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        ariaLabel={form.id ? "Cập nhật Model Catalog" : "Thêm Model vào Catalog"}
+        showCloseButton={false}
+        contentClassName="overflow-hidden flex flex-col"
+      >
+        <div className="flex flex-col h-full min-h-0">
+          {/* Sticky Header */}
+          <div className="px-4 sm:px-5 pt-3.5 pb-3 border-b border-border/60 bg-muted/15 space-y-1.5 shrink-0">
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className="font-mono text-[11px] font-semibold bg-primary/10 text-primary border-primary/25 px-2 py-0.5 gap-1">
+                <Cpu className="h-3 w-3" />
+                {form.id ? "Cập nhật" : "Model mới"}
+              </Badge>
+              <Badge variant="outline" className="text-[10px] font-mono">
+                {form.provider}
+              </Badge>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="ml-auto h-7 w-7 text-muted-foreground hover:text-foreground hover:bg-muted shrink-0"
+                aria-label="Đóng panel (Esc)"
+                title="Đóng panel (Esc)"
+                onClick={() => setDialogOpen(false)}
+              >
+                <X className="h-4 w-4" />
+              </Button>
             </div>
+            <h3 className="text-sm sm:text-base font-semibold tracking-tight text-foreground">
+              {form.id ? "Cập nhật Model Catalog" : "Thêm Model vào Catalog"}
+            </h3>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Khai báo model đã được kiểm thử thực tế. Cờ năng lực và giá sẽ được áp dụng cho toàn bộ workspace.
+            </p>
+          </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium">Tên hiển thị (Label)</label>
-                <Input
-                  value={form.label}
-                  onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
-                  placeholder="Gemini 2.5 Flash"
-                  className="h-8 text-xs"
-                />
+          {/* Thân cuộn dọc @container */}
+          <div className="@container flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 text-xs">
+            <div className="rounded-xl border border-border/70 bg-card/70 p-3.5 space-y-3 shadow-2xs">
+              <div className="grid grid-cols-1 @[420px]:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Nhà cung cấp</label>
+                  <Select
+                    value={form.provider}
+                    onValueChange={(val: AiProvider) => setForm((p) => ({ ...p, provider: val }))}
+                    disabled={Boolean(form.id)}
+                  >
+                    <SelectTrigger className="h-8 text-xs bg-background/80">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="GEMINI" className="text-xs">Google Gemini</SelectItem>
+                      <SelectItem value="OPENAI" className="text-xs">OpenAI</SelectItem>
+                      <SelectItem value="DEEPSEEK" className="text-xs">DeepSeek</SelectItem>
+                      <SelectItem value="OLLAMA" className="text-xs">Ollama Local</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Mã Model (ID API)</label>
+                  <Input
+                    value={form.model}
+                    onChange={(e) => setForm((p) => ({ ...p, model: e.target.value }))}
+                    placeholder="gemini-2.5-flash"
+                    className="h-8 text-xs font-mono bg-background/80"
+                    disabled={Boolean(form.id)}
+                  />
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium">Cửa sổ ngữ cảnh (Tokens)</label>
-                <Input
-                  type="number"
-                  value={form.contextWindow}
-                  onChange={(e) => setForm((p) => ({ ...p, contextWindow: Number(e.target.value) }))}
-                  placeholder="1048576"
-                  className="h-8 text-xs font-mono"
-                />
+              <div className="grid grid-cols-1 @[420px]:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Tên hiển thị (Label)</label>
+                  <Input
+                    value={form.label}
+                    onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
+                    placeholder="Gemini 2.5 Flash"
+                    className="h-8 text-xs bg-background/80"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Cửa sổ ngữ cảnh (Tokens)</label>
+                  <Input
+                    type="number"
+                    value={form.contextWindow}
+                    onChange={(e) => setForm((p) => ({ ...p, contextWindow: Number(e.target.value) }))}
+                    placeholder="1048576"
+                    className="h-8 text-xs font-mono bg-background/80"
+                  />
+                </div>
               </div>
             </div>
 
             {/* Pricing */}
-            <div className="space-y-2 p-3 bg-muted/40 rounded-lg">
+            <div className="rounded-xl border border-border/70 bg-card/70 p-3.5 space-y-2.5 shadow-2xs">
               <label className="text-xs font-semibold flex items-center gap-1.5">
                 <Database className="h-3.5 w-3.5 text-primary" />
                 Biểu giá (USD / 1M Token)
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 @[400px]:grid-cols-3 gap-2.5">
                 <div>
                   <label className="text-[11px] text-muted-foreground">Input Token ($)</label>
                   <Input
@@ -577,7 +641,7 @@ export function AiModelsTab({ canEdit }: { canEdit: boolean }) {
                     step="0.01"
                     value={form.inputPrice}
                     onChange={(e) => setForm((p) => ({ ...p, inputPrice: parseFloat(e.target.value) || 0 }))}
-                    className="h-8 text-xs font-mono mt-1"
+                    className="h-8 text-xs font-mono mt-1 bg-background/80"
                   />
                 </div>
                 <div>
@@ -587,7 +651,7 @@ export function AiModelsTab({ canEdit }: { canEdit: boolean }) {
                     step="0.01"
                     value={form.outputPrice}
                     onChange={(e) => setForm((p) => ({ ...p, outputPrice: parseFloat(e.target.value) || 0 }))}
-                    className="h-8 text-xs font-mono mt-1"
+                    className="h-8 text-xs font-mono mt-1 bg-background/80"
                   />
                 </div>
                 <div>
@@ -597,109 +661,112 @@ export function AiModelsTab({ canEdit }: { canEdit: boolean }) {
                     step="0.001"
                     value={form.cachedInputPrice}
                     onChange={(e) => setForm((p) => ({ ...p, cachedInputPrice: parseFloat(e.target.value) || 0 }))}
-                    className="h-8 text-xs font-mono mt-1"
+                    className="h-8 text-xs font-mono mt-1 bg-background/80"
                   />
                 </div>
               </div>
             </div>
 
             {/* Advanced Token Param & Cache Mode */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium">Tham số Max Tokens</label>
-                <Select
-                  value={form.maxOutputTokenParam}
-                  onValueChange={(val) => setForm((p) => ({ ...p, maxOutputTokenParam: val }))}
-                >
-                  <SelectTrigger className="h-8 text-xs font-mono">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="maxOutputTokens" className="text-xs font-mono">maxOutputTokens (Gemini)</SelectItem>
-                    <SelectItem value="max_tokens" className="text-xs font-mono">max_tokens (OpenAI cũ)</SelectItem>
-                    <SelectItem value="max_completion_tokens" className="text-xs font-mono">max_completion_tokens (o1/o3/4o)</SelectItem>
-                    <SelectItem value="num_predict" className="text-xs font-mono">num_predict (Ollama)</SelectItem>
-                  </SelectContent>
-                </Select>
+            <div className="rounded-xl border border-border/70 bg-card/70 p-3.5 space-y-3 shadow-2xs">
+              <div className="grid grid-cols-1 @[420px]:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Tham số Max Tokens</label>
+                  <Select
+                    value={form.maxOutputTokenParam}
+                    onValueChange={(val) => setForm((p) => ({ ...p, maxOutputTokenParam: val }))}
+                  >
+                    <SelectTrigger className="h-8 text-xs font-mono bg-background/80">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="maxOutputTokens" className="text-xs font-mono">maxOutputTokens (Gemini)</SelectItem>
+                      <SelectItem value="max_tokens" className="text-xs font-mono">max_tokens (OpenAI cũ)</SelectItem>
+                      <SelectItem value="max_completion_tokens" className="text-xs font-mono">max_completion_tokens (o1/o3/4o)</SelectItem>
+                      <SelectItem value="num_predict" className="text-xs font-mono">num_predict (Ollama)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Chế độ Prompt Cache</label>
+                  <Select
+                    value={form.cacheMode}
+                    onValueChange={(val: AiCacheMode) => setForm((p) => ({ ...p, cacheMode: val }))}
+                  >
+                    <SelectTrigger className="h-8 text-xs bg-background/80">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="NONE" className="text-xs">Không cache (NONE)</SelectItem>
+                      <SelectItem value="GEMINI_CACHED_CONTENTS" className="text-xs">Gemini Cached Contents</SelectItem>
+                      <SelectItem value="OPENAI_BREAKPOINT" className="text-xs">OpenAI Breakpoint</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium">Chế độ Prompt Cache</label>
-                <Select
-                  value={form.cacheMode}
-                  onValueChange={(val: AiCacheMode) => setForm((p) => ({ ...p, cacheMode: val }))}
-                >
-                  <SelectTrigger className="h-8 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="NONE" className="text-xs">Không cache (NONE)</SelectItem>
-                    <SelectItem value="GEMINI_CACHED_CONTENTS" className="text-xs">Gemini Cached Contents</SelectItem>
-                    <SelectItem value="OPENAI_BREAKPOINT" className="text-xs">OpenAI Breakpoint</SelectItem>
-                  </SelectContent>
-                </Select>
+              {/* Capabilities Checkboxes */}
+              <div className="space-y-2 pt-2 border-t border-border/50">
+                <label className="text-xs font-semibold">Năng lực Đã Kiểm Thử</label>
+                <div className="grid grid-cols-1 @[420px]:grid-cols-2 gap-2 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <Checkbox
+                      checked={form.supportsStructuredOutput}
+                      onCheckedChange={(c) => setForm((p) => ({ ...p, supportsStructuredOutput: Boolean(c) }))}
+                    />
+                    <span>Hỗ trợ Structured Output (JSON)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <Checkbox
+                      checked={form.supportsTemperature}
+                      onCheckedChange={(c) => setForm((p) => ({ ...p, supportsTemperature: Boolean(c) }))}
+                    />
+                    <span>Hỗ trợ tùy chỉnh Temperature</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <Checkbox
+                      checked={form.supportsVision}
+                      onCheckedChange={(c) => setForm((p) => ({ ...p, supportsVision: Boolean(c) }))}
+                    />
+                    <span>Hỗ trợ phân tích Vision / Ảnh</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <Checkbox
+                      checked={form.isReasoning}
+                      onCheckedChange={(c) => setForm((p) => ({ ...p, isReasoning: Boolean(c) }))}
+                    />
+                    <span>Mô hình suy luận (Deep Reasoning)</span>
+                  </label>
+                </div>
               </div>
-            </div>
 
-            {/* Capabilities Checkboxes */}
-            <div className="space-y-2 p-3 bg-muted/40 rounded-lg">
-              <label className="text-xs font-semibold">Năng lực Đã Kiểm Thử</label>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <label className="flex items-center gap-2 cursor-pointer">
+              {/* Active & Sort Order */}
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-border/50">
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
                   <Checkbox
-                    checked={form.supportsStructuredOutput}
-                    onCheckedChange={(c) => setForm((p) => ({ ...p, supportsStructuredOutput: Boolean(c) }))}
+                    checked={form.isActive}
+                    onCheckedChange={(c) => setForm((p) => ({ ...p, isActive: Boolean(c) }))}
                   />
-                  <span>Hỗ trợ Structured Output (JSON)</span>
+                  <span>Kích hoạt model này cho workspace</span>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <Checkbox
-                    checked={form.supportsTemperature}
-                    onCheckedChange={(c) => setForm((p) => ({ ...p, supportsTemperature: Boolean(c) }))}
-                  />
-                  <span>Hỗ trợ tùy chỉnh Temperature</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <Checkbox
-                    checked={form.supportsVision}
-                    onCheckedChange={(c) => setForm((p) => ({ ...p, supportsVision: Boolean(c) }))}
-                  />
-                  <span>Hỗ trợ phân tích Vision / Ảnh</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <Checkbox
-                    checked={form.isReasoning}
-                    onCheckedChange={(c) => setForm((p) => ({ ...p, isReasoning: Boolean(c) }))}
-                  />
-                  <span>Mô hình suy luận (Deep Reasoning)</span>
-                </label>
-              </div>
-            </div>
 
-            {/* Active & Sort Order */}
-            <div className="flex items-center justify-between pt-1">
-              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                <Checkbox
-                  checked={form.isActive}
-                  onCheckedChange={(c) => setForm((p) => ({ ...p, isActive: Boolean(c) }))}
-                />
-                <span>Kích hoạt model này cho workspace sử dụng</span>
-              </label>
-
-              <div className="flex items-center gap-2">
-                <label className="text-xs text-muted-foreground">Thứ tự sắp xếp:</label>
-                <Input
-                  type="number"
-                  value={form.sortOrder}
-                  onChange={(e) => setForm((p) => ({ ...p, sortOrder: Number(e.target.value) || 0 }))}
-                  className="w-16 h-7 text-xs font-mono"
-                />
+                <div className="flex items-center gap-2">
+                  <label className="text-xs text-muted-foreground">Thứ tự:</label>
+                  <Input
+                    type="number"
+                    value={form.sortOrder}
+                    onChange={(e) => setForm((p) => ({ ...p, sortOrder: Number(e.target.value) || 0 }))}
+                    className="w-16 h-7 text-xs font-mono bg-background/80"
+                  />
+                </div>
               </div>
             </div>
           </div>
 
-          <DialogFooter className="gap-2">
-            <Button variant="outline" size="sm" onClick={() => setDialogOpen(false)} className="text-xs h-8">
+          {/* Sticky Footer */}
+          <div className="px-4 sm:px-5 py-3 border-t border-border/60 bg-muted/15 flex items-center justify-end gap-2 shrink-0">
+            <Button variant="ghost" size="sm" onClick={() => setDialogOpen(false)} className="text-xs h-8">
               Hủy
             </Button>
             <Button
@@ -711,9 +778,9 @@ export function AiModelsTab({ canEdit }: { canEdit: boolean }) {
               {upsertMutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {form.id ? "Lưu thay đổi" : "Thêm vào Catalog"}
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </div>
+        </div>
+      </SideDetailPanel>
     </div>
   );
 }

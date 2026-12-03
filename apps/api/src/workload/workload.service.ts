@@ -1410,12 +1410,15 @@ export class WorkloadService {
     const hasWarning = targets.some((t) => t.isWarning);
     const hasBurnoutRisk = targets.some((t) => t.isBurnout);
 
-    // Tạo danh sách ứng viên tái phân bổ tối ưu (loại những người đang được chọn gây quá tải)
-    const targetSet = new Set(targetIds);
+    // Tạo danh sách ứng viên tái phân bổ tối ưu (loại những người đang được chọn gây quá tải và những người đã nhận task này)
+    const excludedSuggestionIds = new Set([
+      ...targetIds,
+      ...(existingTask?.currentAssigneeIds ?? []),
+    ]);
     const suggestions: Array<ReallocationCandidate & { _score: number }> = [];
     if (hasWarning) {
       for (const m of assignableMembers) {
-        if (targetSet.has(m.userId)) continue;
+        if (excludedSuggestionIds.has(m.userId)) continue;
         const sim = await simulateUser(m.userId);
         // Không gợi ý người cũng đang hoặc sẽ quá tải
         if (sim.utilAfter > thresholds.overload) continue;
